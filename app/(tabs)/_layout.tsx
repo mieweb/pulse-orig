@@ -8,8 +8,6 @@ import { Colors } from "@/constants/Colors";
 import { useColorScheme } from "@/hooks/useColorScheme";
 import { useFirstTimeOpen } from "@/hooks/useFirstTimeOpen";
 import AntDesign from "@expo/vector-icons/AntDesign";
-import Entypo from "@expo/vector-icons/Entypo";
-import FontAwesome5 from "@expo/vector-icons/FontAwesome5";
 
 export default function TabLayout() {
   const colorScheme = useColorScheme();
@@ -41,11 +39,10 @@ export default function TabLayout() {
       <Tabs.Screen
         name="index"
         options={{
-          title: "Home",
-          tabBarButton: HapticTab,
-          tabBarIcon: ({ color }) => (
-            <Entypo name="home" size={24} color={color} />
-          ),
+          title: "",
+          tabBarButton: () => null, // Hidden tab — drafts list remains the default screen
+          tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" }, // Don't reserve a slot in the bar
         }}
       />
 
@@ -61,13 +58,14 @@ export default function TabLayout() {
         }}
       /> */}
 
-      {/* Placeholder tab to maintain center positioning */}
+      {/* Hidden placeholder — route file exists but no tab slot */}
       <Tabs.Screen
         name="shorts"
         options={{
           title: "",
-          tabBarButton: () => null, // Hidden tab
+          tabBarButton: () => null,
           tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
 
@@ -116,26 +114,17 @@ export default function TabLayout() {
         }}
       /> */}
 
-      {/* Placeholder tab to maintain center positioning */}
+      {/* Hidden placeholder — route file exists but no tab slot */}
       <Tabs.Screen
         name="subscriptions"
         options={{
           title: "",
-          tabBarButton: () => null, // Hidden tab
+          tabBarButton: () => null,
           tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
 
-      <Tabs.Screen
-        name="profile"
-        options={{
-          title: "Upload",
-          tabBarButton: HapticTab,
-          tabBarIcon: ({ color }) => (
-            <FontAwesome5 name="upload" size={20} color={color} solid={false} />
-          ),
-        }}
-      />
     </Tabs>
   );
 }
