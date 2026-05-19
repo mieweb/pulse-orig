@@ -1,4 +1,4 @@
-[submodule "PulseVault"]
-	path = PulseVault
+[submodule "pulsevault"]
+	path = pulsevault
 	url = https://github.com/mieweb/PulseVault
 	branch = main
