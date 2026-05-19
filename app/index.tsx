@@ -7,8 +7,6 @@ import {
   TouchableOpacity,
   View,
 } from "react-native";
-import { storeUploadConfigForDraft } from "@/utils/uploadConfig";
-import { addDestination } from "@/utils/uploadDestinations";
 
 // Simple UUID v4 validation (basic format check)
 const isUUIDv4 = (uuid: string) => {
@@ -23,7 +21,6 @@ export default function Index() {
     videoid?: string;
     server?: string;
     token?: string;
-    name?: string;
     serverNotSetupForUpload?: string;
   }>();
   const router = useRouter();
@@ -37,69 +34,24 @@ export default function Index() {
   // Debug logging for deeplink parameters
   console.log("🔗 Deeplink params:", params);
 
-  // configure_destination: add upload destination and go to profile (cold start)
+  // upload mode: hand off to the chooser (it decides camera vs existing draft)
   useEffect(() => {
     if (
-      params.mode === "configure_destination" &&
+      params.mode === "upload" &&
+      hasValidVideoid &&
       params.server &&
       !hasRedirected
     ) {
       setHasRedirected(true);
-      addDestination(
-        params.server,
-        params.token ?? undefined,
-        params.name ?? undefined
-      ).then(() => {
-        router.replace({
-          pathname: "/(tabs)/profile",
-          params: { destinationAdded: "true" },
-        });
+      router.replace({
+        pathname: "/upload-chooser",
+        params: {
+          videoid: params.videoid!,
+          server: params.server,
+          ...(params.token && { token: params.token }),
+        },
       });
     }
-  }, [
-    params.mode,
-    params.server,
-    params.token,
-    params.name,
-    hasRedirected,
-    router,
-  ]);
-
-  // upload mode: store config keyed by videoid (doubles as draftId) and open camera
-  useEffect(() => {
-    const handleDeeplink = async () => {
-      if (
-        params.mode === "upload" &&
-        hasValidVideoid &&
-        params.server
-      ) {
-        try {
-          await storeUploadConfigForDraft(
-            params.videoid!,
-            params.server,
-            params.token ?? undefined
-          );
-          console.log("✅ Stored upload config for videoid", params.videoid);
-        } catch (error) {
-          console.error("❌ Failed to store upload config:", error);
-        }
-        if (!hasRedirected) {
-          setHasRedirected(true);
-          router.push({
-            pathname: "/(camera)/shorts",
-            params: {
-              mode: "upload",
-              draftId: params.videoid,
-              videoid: params.videoid,
-              server: params.server,
-              ...(params.token && { token: params.token }),
-            },
-          });
-        }
-      }
-    };
-
-    handleDeeplink();
   }, [
     params.mode,
     params.videoid,
