@@ -213,15 +213,15 @@ export default function UploadChooserScreen() {
           padding: 12,
         },
         recordLogoWrap: {
-          width: 36,
-          marginRight: 14,
-          marginLeft: 7,
+          width: 50,
+          height: 50,
+          marginRight: 10,
           alignItems: "center",
           justifyContent: "center",
         },
         recordLogo: {
-          width: 32,
-          height: 20,
+          width: 48,
+          height: 36,
         },
         thumbnail: {
           width: 50,
