@@ -213,11 +213,12 @@ export default function UploadChooserScreen() {
           padding: 12,
         },
         recordIcon: {
-          width: 50,
-          height: 50,
-          borderRadius: 25,
+          width: 36,
+          height: 36,
+          borderRadius: 18,
           backgroundColor: colors.appPrimary,
-          marginRight: 10,
+          marginRight: 14,
+          marginLeft: 7,
           alignItems: "center",
           justifyContent: "center",
         },
@@ -407,7 +408,7 @@ export default function UploadChooserScreen() {
         >
           <View style={styles.cardContent}>
             <View style={styles.recordIcon}>
-              <MaterialIcons name="videocam" size={26} color="#fff" />
+              <MaterialIcons name="videocam" size={18} color="#fff" />
             </View>
             <View style={styles.cardInfo}>
               <Text style={styles.cardTitle}>Start a new recording</Text>
