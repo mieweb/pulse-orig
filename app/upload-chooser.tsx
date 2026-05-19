@@ -131,7 +131,7 @@ export default function UploadChooserScreen() {
         header: {
           paddingHorizontal: 20,
           paddingTop: insets.top + 12,
-          paddingBottom: 16,
+          paddingBottom: 20,
         },
         topRow: {
           flexDirection: "row",
@@ -146,22 +146,9 @@ export default function UploadChooserScreen() {
           fontWeight: "600",
         },
         spacer: { width: 60 },
-        eyebrowRow: {
-          flexDirection: "row",
-          alignItems: "center",
-          gap: 6,
-          marginBottom: 6,
-        },
-        eyebrowText: {
-          color: colors.secondaryText,
-          fontSize: 12,
-          fontWeight: "600",
-          letterSpacing: 0.5,
-          textTransform: "uppercase",
-        },
         title: {
           color: colors.text,
-          fontSize: 24,
+          fontSize: 26,
           fontWeight: "700",
           marginBottom: 6,
         },
@@ -171,7 +158,7 @@ export default function UploadChooserScreen() {
           lineHeight: 20,
         },
         serverChip: {
-          marginTop: 12,
+          marginTop: 14,
           flexDirection: "row",
           alignItems: "center",
           alignSelf: "flex-start",
@@ -187,48 +174,52 @@ export default function UploadChooserScreen() {
           fontWeight: "500",
           maxWidth: 240,
         },
-        primaryCta: {
-          marginHorizontal: 20,
-          marginBottom: 16,
-          backgroundColor: colors.appPrimary,
-          borderRadius: 12,
-          paddingVertical: 14,
-          paddingHorizontal: 16,
-          flexDirection: "row",
-          alignItems: "center",
-          justifyContent: "center",
-          gap: 8,
+        section: {
+          paddingHorizontal: 20,
         },
-        primaryCtaText: {
-          color: "#fff",
-          fontSize: 16,
-          fontWeight: "700",
+        sectionRecord: {
+          marginBottom: 4,
+        },
+        sectionExisting: {
+          marginTop: 28,
         },
         sectionLabel: {
-          paddingHorizontal: 20,
-          paddingBottom: 8,
           color: colors.secondaryText,
-          fontSize: 13,
-          fontWeight: "600",
+          fontSize: 12,
+          fontWeight: "700",
           textTransform: "uppercase",
-          letterSpacing: 0.5,
+          letterSpacing: 0.8,
+          marginBottom: 10,
         },
-        list: { flex: 1 },
-        listContent: {
-          paddingHorizontal: 20,
-          paddingBottom: insets.bottom + 24,
+        sectionCount: {
+          color: colors.secondaryText,
+          fontSize: 12,
+          fontWeight: "500",
+          textTransform: "none",
+          letterSpacing: 0,
         },
-        draftItem: {
+        // Card shared by both Record-new and Draft items so the two sections
+        // read as parallel choices instead of "CTA + list".
+        card: {
           backgroundColor: colors.surface,
           borderRadius: 10,
           marginBottom: 8,
           borderWidth: 1,
           borderColor: colors.border,
         },
-        draftContent: {
+        cardContent: {
           flexDirection: "row",
           alignItems: "center",
           padding: 12,
+        },
+        recordIcon: {
+          width: 50,
+          height: 50,
+          borderRadius: 25,
+          backgroundColor: colors.appPrimary,
+          marginRight: 10,
+          alignItems: "center",
+          justifyContent: "center",
         },
         thumbnail: {
           width: 50,
@@ -246,24 +237,23 @@ export default function UploadChooserScreen() {
           alignItems: "center",
           justifyContent: "center",
         },
-        draftInfo: { flex: 1 },
-        draftName: {
+        cardInfo: { flex: 1 },
+        cardTitle: {
           fontSize: 16,
           fontWeight: "700",
           color: colors.text,
-          marginBottom: 4,
+          marginBottom: 2,
+        },
+        cardSubtitle: {
+          fontSize: 13,
+          color: colors.secondaryText,
+          lineHeight: 16,
         },
         draftMeta: {
           fontSize: 14,
           fontWeight: "600",
           color: colors.text,
           marginBottom: 2,
-        },
-        draftDate: {
-          fontSize: 13,
-          color: colors.secondaryText,
-          lineHeight: 16,
-          marginTop: 4,
         },
         rebindRow: {
           flexDirection: "row",
@@ -278,24 +268,8 @@ export default function UploadChooserScreen() {
           fontStyle: "italic",
         },
         chevron: { marginLeft: 8 },
-        emptyContainer: {
-          flex: 1,
-          alignItems: "center",
-          justifyContent: "center",
-          paddingHorizontal: 40,
-        },
-        emptyTitle: {
-          fontSize: 20,
-          fontWeight: "700",
-          color: colors.text,
-          marginBottom: 8,
-          textAlign: "center",
-        },
-        emptySubtitle: {
-          fontSize: 15,
-          color: colors.secondaryText,
-          textAlign: "center",
-          lineHeight: 22,
+        listContent: {
+          paddingBottom: insets.bottom + 24,
         },
       }),
     [colors, insets.top, insets.bottom]
@@ -348,11 +322,11 @@ export default function UploadChooserScreen() {
       item.mode === "upload" && !!item.uploadConfig?.server;
     return (
       <TouchableOpacity
-        style={styles.draftItem}
+        style={[styles.card, { marginHorizontal: 20 }]}
         activeOpacity={0.6}
         onPress={() => handlePickDraft(item)}
       >
-        <View style={styles.draftContent}>
+        <View style={styles.cardContent}>
           {item.thumbnail ? (
             <Image
               source={{ uri: fileStore.toAbsolutePath(item.thumbnail) }}
@@ -367,16 +341,16 @@ export default function UploadChooserScreen() {
               />
             </View>
           )}
-          <View style={styles.draftInfo}>
+          <View style={styles.cardInfo}>
             {item.name ? (
-              <Text style={styles.draftName}>{item.name}</Text>
+              <Text style={styles.cardTitle}>{item.name}</Text>
             ) : null}
             <Text style={styles.draftMeta}>
               {item.segments.length} segment
               {item.segments.length !== 1 ? "s" : ""} •{" "}
               {formatDuration(Math.round(totalSeconds))}
             </Text>
-            <Text style={styles.draftDate}>{formatDate(item.lastModified)}</Text>
+            <Text style={styles.cardSubtitle}>{formatDate(item.lastModified)}</Text>
             {alreadyBound && (
               <View style={styles.rebindRow}>
                 <MaterialIcons
@@ -401,16 +375,8 @@ export default function UploadChooserScreen() {
     );
   };
 
-  if (loading) {
-    return (
-      <View style={[styles.container, { alignItems: "center", justifyContent: "center" }]}>
-        <ActivityIndicator size="large" color={colors.selection} />
-      </View>
-    );
-  }
-
-  return (
-    <View style={styles.container}>
+  const ListHeader = () => (
+    <>
       <View style={styles.header}>
         <View style={styles.topRow}>
           <TouchableOpacity style={styles.cancelButton} onPress={handleCancel}>
@@ -418,13 +384,9 @@ export default function UploadChooserScreen() {
           </TouchableOpacity>
           <View style={styles.spacer} />
         </View>
-        <View style={styles.eyebrowRow}>
-          <MaterialIcons name="cloud-upload" size={14} color={colors.secondaryText} />
-          <Text style={styles.eyebrowText}>Upload</Text>
-        </View>
         <Text style={styles.title}>Choose what to upload</Text>
         <Text style={styles.subtitle}>
-          Record a new video, or upload one of your saved drafts to this server.
+          Record a new video or upload one of your saved drafts to this server.
         </Text>
         {displayServer ? (
           <View style={styles.serverChip}>
@@ -436,34 +398,62 @@ export default function UploadChooserScreen() {
         ) : null}
       </View>
 
-      <TouchableOpacity
-        style={styles.primaryCta}
-        activeOpacity={0.85}
-        onPress={handleRecordNew}
-      >
-        <MaterialIcons name="fiber-manual-record" size={18} color="#fff" />
-        <Text style={styles.primaryCtaText}>Record new</Text>
-      </TouchableOpacity>
+      <View style={[styles.section, styles.sectionRecord]}>
+        <Text style={styles.sectionLabel}>Record</Text>
+        <TouchableOpacity
+          style={styles.card}
+          activeOpacity={0.6}
+          onPress={handleRecordNew}
+        >
+          <View style={styles.cardContent}>
+            <View style={styles.recordIcon}>
+              <MaterialIcons name="videocam" size={26} color="#fff" />
+            </View>
+            <View style={styles.cardInfo}>
+              <Text style={styles.cardTitle}>Start a new recording</Text>
+              <Text style={styles.cardSubtitle}>
+                Open the camera with this server pre-configured.
+              </Text>
+            </View>
+            <MaterialIcons
+              name="chevron-right"
+              size={22}
+              color={colors.secondaryText}
+              style={styles.chevron}
+            />
+          </View>
+        </TouchableOpacity>
+      </View>
 
       {drafts.length > 0 && (
-        <Text style={styles.sectionLabel}>Upload an existing draft</Text>
-      )}
-
-      <FlatList
-        style={styles.list}
-        contentContainerStyle={styles.listContent}
-        data={drafts}
-        keyExtractor={(d) => d.id}
-        renderItem={renderDraftItem}
-        ListEmptyComponent={
-          <View style={styles.emptyContainer}>
-            <Text style={styles.emptyTitle}>No drafts yet</Text>
-            <Text style={styles.emptySubtitle}>
-              Tap “Record new” to capture your first video for this upload.
+        <View style={[styles.section, styles.sectionExisting]}>
+          <Text style={styles.sectionLabel}>
+            Existing drafts{" "}
+            <Text style={styles.sectionCount}>
+              ({drafts.length})
             </Text>
-          </View>
-        }
-      />
-    </View>
+          </Text>
+        </View>
+      )}
+    </>
+  );
+
+  if (loading) {
+    return (
+      <View style={[styles.container, { alignItems: "center", justifyContent: "center" }]}>
+        <ActivityIndicator size="large" color={colors.selection} />
+      </View>
+    );
+  }
+
+  return (
+    <FlatList
+      style={styles.container}
+      contentContainerStyle={styles.listContent}
+      data={drafts}
+      keyExtractor={(d) => d.id}
+      renderItem={renderDraftItem}
+      ListHeaderComponent={ListHeader}
+    />
   );
 }
