@@ -1,4 +1,4 @@
-import * as FileSystem from 'expo-file-system';
+import * as FileSystem from 'expo-file-system/legacy';
 
 // Use documentDirectory for persistent user data (correct for Expo 2025)
 // This directory is designed to persist across app restarts and updates

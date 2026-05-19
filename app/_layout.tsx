@@ -46,7 +46,7 @@ export default function RootLayout() {
           console.warn("[Deeplink] Failed to add destination:", e);
         }
         router.replace({
-          pathname: "/(tabs)/profile",
+          pathname: "/profile",
           params: { destinationAdded: "true" },
         });
         return;
@@ -104,7 +104,7 @@ export default function RootLayout() {
           addDestination(server, token ?? undefined, name ?? undefined).then(() => {
             if (!cancelled) {
               router.replace({
-                pathname: "/(tabs)/profile",
+                pathname: "/profile",
                 params: { destinationAdded: "true" },
               });
             }

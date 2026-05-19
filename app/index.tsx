@@ -51,7 +51,7 @@ export default function Index() {
         params.name ?? undefined
       ).then(() => {
         router.replace({
-          pathname: "/(tabs)/profile",
+          pathname: "/profile",
           params: { destinationAdded: "true" },
         });
       });
