@@ -212,15 +212,16 @@ export default function UploadChooserScreen() {
           alignItems: "center",
           padding: 12,
         },
-        recordIcon: {
+        recordLogoWrap: {
           width: 36,
-          height: 36,
-          borderRadius: 18,
-          backgroundColor: colors.appPrimary,
           marginRight: 14,
           marginLeft: 7,
           alignItems: "center",
           justifyContent: "center",
+        },
+        recordLogo: {
+          width: 32,
+          height: 20,
         },
         thumbnail: {
           width: 50,
@@ -407,8 +408,12 @@ export default function UploadChooserScreen() {
           onPress={handleRecordNew}
         >
           <View style={styles.cardContent}>
-            <View style={styles.recordIcon}>
-              <MaterialIcons name="videocam" size={18} color="#fff" />
+            <View style={styles.recordLogoWrap}>
+              <Image
+                source={require("@/assets/images/pulse-logo.png")}
+                style={styles.recordLogo}
+                resizeMode="contain"
+              />
             </View>
             <View style={styles.cardInfo}>
               <Text style={styles.cardTitle}>Start a new recording</Text>
