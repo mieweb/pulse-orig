@@ -4,7 +4,7 @@ import {
   ThemeProvider,
 } from "@react-navigation/native";
 import { useFonts } from "expo-font";
-import { useRouter , Stack } from "expo-router";
+import { useRouter, Stack } from "expo-router";
 import * as Linking from "expo-linking";
 import { StatusBar } from "expo-status-bar";
 import { useEffect } from "react";
@@ -15,7 +15,9 @@ import { PermissionMonitor } from "@/components/PermissionMonitor";
 import { useColorScheme } from "@/hooks/useColorScheme";
 
 const isUUIDv4 = (uuid: string) =>
-  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(uuid);
+  /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+    uuid,
+  );
 
 export default function RootLayout() {
   const colorScheme = useColorScheme();
@@ -140,7 +142,7 @@ export default function RootLayout() {
             options={{
               headerShown: false,
               presentation: "fullScreenModal",
-              animation: "slide_from_bottom",
+              animation: "none",
             }}
           />
         </Stack>
