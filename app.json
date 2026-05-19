@@ -7,7 +7,6 @@
     "icon": "./assets/images/pulse-logo.png",
     "scheme": "pulsecam",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true,
       "bundleIdentifier": "com.mieweb.pulse",
@@ -21,7 +20,6 @@
         "foregroundImage": "./assets/images/pulse-logo.png",
         "backgroundColor": "#ffffff"
       },
-      "edgeToEdgeEnabled": true,
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.RECORD_AUDIO",
@@ -65,7 +63,10 @@
       "expo-video",
       "expo-web-browser",
       "expo-audio",
-      "expo-font"
+      "expo-font",
+      "expo-image",
+      "expo-sharing",
+      "expo-asset"
     ],
     "experiments": {
       "typedRoutes": true

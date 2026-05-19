@@ -214,7 +214,7 @@ export default function PreviewNewScreen() {
           <VideoView
             player={player}
             style={styles.videoPreview}
-            allowsFullscreen={false}
+            fullscreenOptions={{ enable: false }}
             allowsPictureInPicture={false}
             showsTimecodes={false}
             requiresLinearPlayback={false}

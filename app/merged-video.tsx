@@ -459,7 +459,7 @@ export default function MergedVideoScreen() {
           <VideoView
             player={player}
             style={styles.fullscreenVideoPlayer}
-            allowsFullscreen={false}
+            fullscreenOptions={{ enable: false }}
             allowsPictureInPicture={false}
             showsTimecodes={true}
             requiresLinearPlayback={true}
