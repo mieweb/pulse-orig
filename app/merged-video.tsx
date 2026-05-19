@@ -36,6 +36,7 @@ export default function MergedVideoScreen() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hasUploadConfig, setHasUploadConfig] = useState(false);
+  const [uploadServer, setUploadServer] = useState<string | null>(null);
   const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
   const [successModal, setSuccessModal] = useState<{
     videoId: string;
@@ -90,6 +91,7 @@ export default function MergedVideoScreen() {
     const checkUploadConfig = async () => {
       const config = draftId ? await getUploadConfigForDraft(draftId) : null;
       setHasUploadConfig(!!config);
+      setUploadServer(config?.server ?? null);
     };
     checkUploadConfig();
   }, [draftId]);
@@ -277,27 +279,28 @@ export default function MergedVideoScreen() {
         </View>
 
         {/* Upload Info */}
-        {hasUploadConfig && (
+        {hasUploadConfig && uploadServer && (
           <View style={styles.inputSection}>
-            <ThemedText style={styles.inputLabel}>
-              Upload Server Configured
-            </ThemedText>
-            <ThemedText style={styles.uploadInfoText}>
-              Ready to upload to your organization&apos;s server
-            </ThemedText>
+            <ThemedText style={styles.inputLabel}>Uploading to</ThemedText>
+            <View style={styles.serverChip}>
+              <MaterialIcons name="link" size={14} color="#ffffff" />
+              <ThemedText style={styles.serverChipText} numberOfLines={1}>
+                {uploadServer
+                  .replace(/^https?:\/\//, "")
+                  .replace(/\/$/, "")}
+              </ThemedText>
+            </View>
           </View>
         )}
 
         {!hasUploadConfig && (
           <View style={styles.inputSection}>
             <ThemedText style={styles.inputLabel}>
-              {draftId
-                ? "No upload destination"
-                : "Upload not available"}
+              {draftId ? "Not linked to a server" : "Upload not available"}
             </ThemedText>
             <ThemedText style={styles.uploadInfoText}>
               {draftId
-                ? "This recording wasn't opened from an upload QR. Open via an upload deeplink to enable upload."
+                ? "Scan an upload QR to link this draft to a server."
                 : "Save as draft first to upload."}
             </ThemedText>
           </View>
@@ -576,6 +579,25 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#999",
     marginTop: 4,
+  },
+  serverChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#1a1a1a",
+    borderWidth: 1,
+    borderColor: "#333",
+    maxWidth: "100%",
+  },
+  serverChipText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "500",
+    flexShrink: 1,
   },
   destinationList: {
     marginTop: 8,
