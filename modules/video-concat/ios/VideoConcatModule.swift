@@ -75,9 +75,6 @@ public class VideoConcatModule: Module {
                     continue
                 }
                 
-                // Load track properties for proper handling
-                let naturalSize = try await sourceVideoTrack.load(.naturalSize)
-                let preferredTransform = try await sourceVideoTrack.load(.preferredTransform)
                 let fullTimeRange = try await sourceVideoTrack.load(.timeRange)
                 
                 // Calculate the time range based on in/out points
@@ -184,7 +181,7 @@ public class VideoConcatModule: Module {
             ])
             
             // Export the composition to MP4 file
-            try await exporter.export()
+            await exporter.export()
 
             // Verify export was successful
             guard exporter.status == .completed else {
@@ -207,7 +204,6 @@ public class VideoConcatModule: Module {
         inMs: Double?,
         outMs: Double?
     ) -> CMTimeRange {
-        let trackTimescale = fullRange.start.timescale
         let fullDuration = fullRange.duration
         
         // Convert milliseconds to CMTime
