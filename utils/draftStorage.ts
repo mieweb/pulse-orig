@@ -373,6 +373,28 @@ export class DraftStorage {
     }
   }
 
+  static async updateDraftMode(
+    id: string,
+    mode: DraftMode
+  ): Promise<void> {
+    try {
+      const existingDrafts = await this.getAllDrafts();
+      const updatedDrafts = existingDrafts.map((draft) =>
+        draft.id === id
+          ? { ...draft, mode, lastModified: new Date() }
+          : draft
+      );
+      await AsyncStorage.setItem(
+        DRAFTS_STORAGE_KEY,
+        JSON.stringify(updatedDrafts)
+      );
+      console.log(`[DraftStorage] Updated draft mode: ${id} -> ${mode}`);
+    } catch (error) {
+      console.error("Error updating draft mode:", error);
+      throw error;
+    }
+  }
+
   static async updateDraftName(
     id: string,
     name: string | undefined

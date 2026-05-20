@@ -21,10 +21,6 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { uploadVideo } from "@/utils/tusUpload";
 import { getUploadConfigForDraft } from "@/utils/uploadConfig";
-import {
-  getAllDestinations,
-  type UploadDestination,
-} from "@/utils/uploadDestinations";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
@@ -40,10 +36,8 @@ export default function MergedVideoScreen() {
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [hasUploadConfig, setHasUploadConfig] = useState(false);
+  const [uploadServer, setUploadServer] = useState<string | null>(null);
   const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
-  const [destinations, setDestinations] = useState<UploadDestination[]>([]);
-  const [selectedDestination, setSelectedDestination] =
-    useState<UploadDestination | null>(null);
   const [successModal, setSuccessModal] = useState<{
     videoId: string;
     size: number;
@@ -92,18 +86,15 @@ export default function MergedVideoScreen() {
     setupPlayer();
   }, [videoUri, player]);
 
-  // Check upload config and load saved destinations
+  // Check upload config (set when a per-draft upload QR was scanned)
   useEffect(() => {
     const checkUploadConfig = async () => {
       const config = draftId ? await getUploadConfigForDraft(draftId) : null;
       setHasUploadConfig(!!config);
+      setUploadServer(config?.server ?? null);
     };
     checkUploadConfig();
   }, [draftId]);
-
-  useEffect(() => {
-    getAllDestinations().then(setDestinations);
-  }, []);
 
   // Cleanup player on component unmount
   useEffect(() => {
@@ -158,10 +149,7 @@ export default function MergedVideoScreen() {
     }
   };
 
-  const canUploadWithDestination =
-    draftId && (hasUploadConfig || selectedDestination);
-  const showDestinationPicker =
-    !hasUploadConfig && destinations.length > 0 && draftId;
+  const canUploadWithDestination = !!draftId && hasUploadConfig;
 
   const handleUpload = async () => {
     if (!videoUri) return;
@@ -175,37 +163,17 @@ export default function MergedVideoScreen() {
       return;
     }
 
-    let configOverride: { server: string; token?: string } | undefined;
-    let serverUrl = "";
-    let uploadToken: string | undefined;
-    if (hasUploadConfig) {
-      const config = await getUploadConfigForDraft(draftId);
-      if (!config) {
-        Alert.alert(
-          "Server not set up for upload",
-          "Server is not properly set up for upload.",
-          [{ text: "OK", onPress: () => router.back() }]
-        );
-        return;
-      }
-      configOverride = undefined;
-      serverUrl = config.server;
-      uploadToken = config.token;
-    } else if (selectedDestination) {
-      configOverride = {
-        server: selectedDestination.server,
-        ...(selectedDestination.token && { token: selectedDestination.token }),
-      };
-      serverUrl = selectedDestination.server;
-      uploadToken = selectedDestination.token;
-    } else {
+    const config = await getUploadConfigForDraft(draftId);
+    if (!config) {
       Alert.alert(
-        "Choose a destination",
-        "Select an upload destination from the list above, or add one in Profile.",
+        "Server not set up for upload",
+        "This recording wasn't opened from an upload QR. Open via an upload deeplink to enable upload.",
         [{ text: "OK" }]
       );
       return;
     }
+    const serverUrl = config.server;
+    const uploadToken = config.token;
 
     try {
       setIsUploading(true);
@@ -217,7 +185,6 @@ export default function MergedVideoScreen() {
         filename,
         (progress) => setUploadProgress(progress.percentage),
         draftId,
-        configOverride,
         videoid,
       );
 
@@ -312,82 +279,28 @@ export default function MergedVideoScreen() {
         </View>
 
         {/* Upload Info */}
-        {hasUploadConfig && (
+        {hasUploadConfig && uploadServer && (
           <View style={styles.inputSection}>
-            <ThemedText style={styles.inputLabel}>
-              Upload Server Configured
-            </ThemedText>
-            <ThemedText style={styles.uploadInfoText}>
-              Ready to upload to your organization&apos;s server
-            </ThemedText>
-          </View>
-        )}
-
-        {showDestinationPicker && (
-          <View style={styles.inputSection}>
-            <ThemedText style={styles.inputLabel}>
-              Choose upload destination
-            </ThemedText>
-            <ThemedText style={styles.uploadInfoText}>
-              Select a server to upload this video to.
-            </ThemedText>
-            <View style={styles.destinationList}>
-              {destinations.map((dest) => (
-                <TouchableOpacity
-                  key={dest.id}
-                  style={[
-                    styles.destinationItem,
-                    selectedDestination?.id === dest.id &&
-                      styles.destinationItemSelected,
-                  ]}
-                  onPress={() =>
-                    setSelectedDestination(
-                      selectedDestination?.id === dest.id ? null : dest
-                    )
-                  }
-                  activeOpacity={0.8}
-                >
-                  <MaterialIcons
-                    name={
-                      selectedDestination?.id === dest.id
-                        ? "radio-button-checked"
-                        : "radio-button-unchecked"
-                    }
-                    size={20}
-                    color={
-                      selectedDestination?.id === dest.id ? "#0A84FF" : "#666"
-                    }
-                  />
-                  <View style={styles.destinationItemContent}>
-                    <ThemedText
-                      style={styles.destinationItemName}
-                      numberOfLines={1}
-                    >
-                      {dest.name || dest.server}
-                    </ThemedText>
-                    <ThemedText
-                      style={styles.destinationItemServer}
-                      numberOfLines={1}
-                    >
-                      {dest.server}
-                    </ThemedText>
-                  </View>
-                </TouchableOpacity>
-              ))}
+            <ThemedText style={styles.inputLabel}>Uploading to</ThemedText>
+            <View style={styles.serverChip}>
+              <MaterialIcons name="link" size={14} color="#ffffff" />
+              <ThemedText style={styles.serverChipText} numberOfLines={1}>
+                {uploadServer
+                  .replace(/^https?:\/\//, "")
+                  .replace(/\/$/, "")}
+              </ThemedText>
             </View>
           </View>
         )}
 
-        {!hasUploadConfig && !showDestinationPicker && (
+        {!hasUploadConfig && (
           <View style={styles.inputSection}>
             <ThemedText style={styles.inputLabel}>
-              {draftId
-                ? "No upload destination"
-                : "Upload not available"}
+              {draftId ? "Not linked to a server" : "Upload not available"}
             </ThemedText>
             <ThemedText style={styles.uploadInfoText}>
               {draftId
-                ? "Add an upload destination in Profile (scan a Setup QR from your vault), or use a per-draft QR code."
+                ? "Scan an upload QR to link this draft to a server."
                 : "Save as draft first to upload."}
             </ThemedText>
           </View>
@@ -666,6 +579,25 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: "#999",
     marginTop: 4,
+  },
+  serverChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#1a1a1a",
+    borderWidth: 1,
+    borderColor: "#333",
+    maxWidth: "100%",
+  },
+  serverChipText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "500",
+    flexShrink: 1,
   },
   destinationList: {
     marginTop: 8,

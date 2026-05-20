@@ -13,39 +13,27 @@ export interface UploadResult {
   size: number;
 }
 
-/** When using a saved destination (long-lived token), app sends draftId in finalize body. */
-export interface UploadConfigOverride {
-  server: string;
-  token?: string;
-}
-
 /**
  * Upload video using TUS protocol to PulseVault.
- * Uses per-draft config if no override; otherwise uses configOverride and sends draftId in finalize (destination token).
+ * Reads the per-draft upload config (set when the upload QR was scanned).
  */
 export async function uploadVideo(
   videoUri: string,
   filename: string,
   onProgress?: (progress: UploadProgress) => void,
   draftId?: string,
-  configOverride?: UploadConfigOverride,
   preAssignedVideoid?: string,
 ): Promise<UploadResult> {
   console.log(`[TUS Upload] Starting upload process for: ${filename}`);
   console.log(`[TUS Upload] Video URI: ${videoUri}`);
 
-  let config: { server: string; token?: string } | null;
-  if (configOverride) {
-    config = configOverride;
-  } else {
-    if (!draftId) {
-      throw new Error("Server not set up for upload.");
-    }
-    console.log(`[TUS Upload] Step 1: Getting upload config for draft...`);
-    config = await getUploadConfigForDraft(draftId);
-    if (!config) {
-      throw new Error("Server not set up for upload.");
-    }
+  if (!draftId) {
+    throw new Error("Server not set up for upload.");
+  }
+  console.log(`[TUS Upload] Step 1: Getting upload config for draft...`);
+  const config = await getUploadConfigForDraft(draftId);
+  if (!config) {
+    throw new Error("Server not set up for upload.");
   }
 
   let { server, token } = config;
