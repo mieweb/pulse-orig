@@ -27,6 +27,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import {
   Alert,
+  AppState,
   Platform,
   StyleSheet,
   TouchableOpacity,
@@ -196,7 +197,7 @@ export default function ShortsScreen() {
 
   const { activateRecordingSession, deactivateRecordingSession } = useAudioSession();
 
-  const handleRecordingStart = async (
+  const handleRecordingStart = (
     mode: "tap" | "hold",
     remainingTime: number
   ) => {
@@ -207,7 +208,6 @@ export default function ShortsScreen() {
     // Only set isHoldRecording for hold mode
     isHoldRecording.value = mode === "hold";
     recordingModeShared.value = mode;
-    await activateRecordingSession();
   };
 
   const handleRecordingProgress = (
@@ -224,9 +224,6 @@ export default function ShortsScreen() {
   ) => {
     setActiveRecordingDurationSeconds(0);
     setIsRecording(false);
-
-    // Release microphone and let background apps resume audio.
-    deactivateRecordingSession();
 
     // Reset shared values and screen touch state
     isHoldRecording.value = false;
@@ -285,21 +282,46 @@ export default function ShortsScreen() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRecording]);
 
+  // Audio session lifecycle — kept separate from draft reload so transient state
+  // changes (currentDraftId, maxDurationLimitSeconds) don't thrash the AVAudioSession
+  // between segments. Reconfiguring mid-session was killing the mic on segments 2+.
+  //
+  // Also handles app foreground: when the OS or another app reclaims the audio
+  // session while pulse is suspended (incoming call, Siri, switching apps), we
+  // re-activate and remount the camera so the mic re-attaches to a fresh session.
   useFocusEffect(
     React.useCallback(() => {
-      // On Android, force camera remount ONLY when returning from a screen that uses video
-      // needsCameraRemountRef is explicitly set before navigating to such screens
-      if (Platform.OS === "android" && needsCameraRemountRef.current) {
+      activateRecordingSession();
+
+      let lastState: string = AppState.currentState;
+      const sub = AppState.addEventListener("change", (next) => {
+        if (
+          (lastState === "background" || lastState === "inactive") &&
+          next === "active"
+        ) {
+          activateRecordingSession();
+          setCameraKey((prev) => prev + 1);
+        }
+        lastState = next;
+      });
+
+      return () => {
+        sub.remove();
+        deactivateRecordingSession();
+      };
+    }, [activateRecordingSession, deactivateRecordingSession])
+  );
+
+  useFocusEffect(
+    React.useCallback(() => {
+      // Force camera remount when returning from a screen that used a video player.
+      // needsCameraRemountRef is set before navigating to such screens.
+      // On iOS this is required to re-attach the mic after AVAudioSession was
+      // flipped to playback mode by expo-video; on Android it avoids camera/video conflicts.
+      if (needsCameraRemountRef.current) {
         setCameraKey(prev => prev + 1);
         needsCameraRemountRef.current = false;
       }
-
-      // Claim audio focus as soon as the camera screen mounts.
-      // On Android this calls AudioManager.requestAudioFocus(AUDIOFOCUS_GAIN)
-      // which stops Spotify / podcasts / etc. BEFORE the user taps Record.
-      // This avoids a race condition where recordAsync() would start before
-      // the async setIsAudioActiveAsync(true) had completed.
-      // activateRecordingSession();
 
       const reloadDraft = async () => {
         const draftToReload = draftId || currentDraftId;
@@ -315,7 +337,7 @@ export default function ShortsScreen() {
                   fileStore.convertSegmentsToAbsolute(draft.segments);
                 setRecordingSegments(segmentsWithAbsolutePaths);
               }
-              if (draft.maxDurationLimitSeconds !== undefined && 
+              if (draft.maxDurationLimitSeconds !== undefined &&
                   draft.maxDurationLimitSeconds !== maxDurationLimitSeconds) {
                 setMaxDurationLimitSeconds(draft.maxDurationLimitSeconds);
               }
@@ -326,13 +348,7 @@ export default function ShortsScreen() {
         }
       };
       reloadDraft();
-
-      // Ensure clean audio state when the user leaves the camera screen
-      // (e.g. navigated away mid-session or app backgrounded during recording).
-      return () => {
-        deactivateRecordingSession();
-      };
-    }, [draftId, currentDraftId, setRecordingSegments, maxDurationLimitSeconds, deactivateRecordingSession])
+    }, [draftId, currentDraftId, setRecordingSegments, maxDurationLimitSeconds])
   );
 
   const handleTimeSelect = (newDurationLimitSeconds: number) => {
@@ -387,10 +403,11 @@ export default function ShortsScreen() {
 
   const handlePreview = () => {
     if (currentDraftId && recordingSegments.length > 0) {
-      // Mark that we need to remount camera when returning (video player will be used)
-      if (Platform.OS === "android") {
-        needsCameraRemountRef.current = true;
-      }
+      // Force camera remount on return. The preview's video player reconfigures
+      // AVAudioSession (iOS) / AudioFocus (Android) to playback mode, and the
+      // already-mounted camera won't re-attach to the mic when we flip the
+      // session back to record. Remounting reattaches audio input cleanly.
+      needsCameraRemountRef.current = true;
       router.push({
         pathname: "/preview-new",
         params: { draftId: currentDraftId, ...(videoid && { videoid }) },
@@ -400,10 +417,6 @@ export default function ShortsScreen() {
 
   const handleReorderSegments = () => {
     if (currentDraftId) {
-      // Mark that we need to remount camera when returning (video thumbnails/previews used)
-      if (Platform.OS === "android") {
-        needsCameraRemountRef.current = true;
-      }
       router.push({
         pathname: "/reordersegments",
         params: { draftId: currentDraftId },
