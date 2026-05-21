@@ -21,6 +21,7 @@ expo-env.d.ts
 *.mobileprovision
 
 # Android
+android/keystore.properties
 android/app/build/
 android/app/.cxx/
 android/build/
