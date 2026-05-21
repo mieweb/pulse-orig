@@ -8,7 +8,11 @@ permissions:
 #   push:
 #     branches: [ main ]
 # ─────────────────────────────────────────────────────────
+
 on:
+  push:
+    branches:
+      - android_action
   workflow_dispatch:
 
 env:
