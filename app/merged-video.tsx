@@ -21,6 +21,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { uploadVideo } from "@/utils/tusUpload";
 import { getUploadConfigForDraft } from "@/utils/uploadConfig";
+import { DraftStorage } from "@/utils/draftStorage";
+import { useDeleteDraftPreference } from "@/hooks/useDeleteDraftPreference";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
@@ -43,6 +45,17 @@ export default function MergedVideoScreen() {
     size: number;
     url: string;
   } | null>(null);
+  const { deleteDraftOnDone, updateDeleteDraftOnDone } = useDeleteDraftPreference();
+
+  const handleDeleteDraftIfNeeded = useCallback(async () => {
+    if (deleteDraftOnDone && draftId) {
+      try {
+        await DraftStorage.deleteDraft(draftId);
+      } catch (e) {
+        console.warn("[MergedVideo] Failed to delete draft after upload:", e);
+      }
+    }
+  }, [deleteDraftOnDone, draftId]);
 
   const player = useVideoPlayer(videoUri, (player) => {
     player.loop = false;
@@ -300,7 +313,7 @@ export default function MergedVideoScreen() {
             </ThemedText>
             <ThemedText style={styles.uploadInfoText}>
               {draftId
-                ? "Scan an upload QR to link this draft to a server."
+                ? "This recording is saved as a draft. To upload it later, scan an upload QR code and choose this draft from the list — that links it to a server, and the Upload button will appear here."
                 : "Save as draft first to upload."}
             </ThemedText>
           </View>
@@ -323,36 +336,56 @@ export default function MergedVideoScreen() {
           </View>
         )}
 
+        {/* Delete draft after upload toggle */}
+        {hasUploadConfig && draftId && (
+          <TouchableOpacity
+            style={styles.deleteDraftRow}
+            onPress={() => updateDeleteDraftOnDone(!deleteDraftOnDone)}
+            activeOpacity={0.7}
+            disabled={isUploading}
+          >
+            <MaterialIcons
+              name={deleteDraftOnDone ? "check-box" : "check-box-outline-blank"}
+              size={22}
+              color={deleteDraftOnDone ? "#0A84FF" : "#8e8e93"}
+            />
+            <ThemedText style={styles.deleteDraftLabel}>Delete draft after upload</ThemedText>
+          </TouchableOpacity>
+        )}
+
         {/* Action Buttons */}
         <View style={styles.actionButtons}>
-          <TouchableOpacity
-            style={[
-              styles.uploadButton,
-              (!canUploadWithDestination || isUploading) &&
-                styles.uploadButtonDisabled,
-            ]}
-            onPress={handleUpload}
-            activeOpacity={0.8}
-            disabled={!canUploadWithDestination || isUploading}
-          >
-            {isUploading ? (
-              <ActivityIndicator size="small" color="#ffffff" />
-            ) : (
-              <MaterialIcons name="cloud-upload" size={20} color="#ffffff" />
-            )}
-            <ThemedText style={styles.buttonText}>
-              {isUploading
-                ? `Uploading... ${Math.round(uploadProgress)}%`
-                : "Upload to Cloud"}
-            </ThemedText>
-          </TouchableOpacity>
+          {canUploadWithDestination && (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.uploadButton,
+                  isUploading && styles.uploadButtonDisabled,
+                ]}
+                onPress={handleUpload}
+                activeOpacity={0.8}
+                disabled={isUploading}
+              >
+                {isUploading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <MaterialIcons name="cloud-upload" size={20} color="#ffffff" />
+                )}
+                <ThemedText style={styles.buttonText}>
+                  {isUploading
+                    ? `Uploading... ${Math.round(uploadProgress)}%`
+                    : "Upload to Cloud"}
+                </ThemedText>
+              </TouchableOpacity>
 
-          {/* Separator */}
-          <View style={styles.separator}>
-            <View style={styles.separatorLine} />
-            <ThemedText style={styles.separatorText}>or</ThemedText>
-            <View style={styles.separatorLine} />
-          </View>
+              {/* Separator */}
+              <View style={styles.separator}>
+                <View style={styles.separatorLine} />
+                <ThemedText style={styles.separatorText}>or</ThemedText>
+                <View style={styles.separatorLine} />
+              </View>
+            </>
+          )}
 
           <TouchableOpacity
             style={styles.saveButton}
@@ -395,14 +428,16 @@ export default function MergedVideoScreen() {
         visible={successModal !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => {
+        onRequestClose={async () => {
+          await handleDeleteDraftIfNeeded();
           setSuccessModal(null);
           router.dismissAll();
         }}
       >
         <Pressable
           style={styles.modalBackdrop}
-          onPress={() => {
+          onPress={async () => {
+            await handleDeleteDraftIfNeeded();
             setSuccessModal(null);
             router.dismissAll();
           }}
@@ -414,32 +449,34 @@ export default function MergedVideoScreen() {
             <ThemedText style={styles.modalBody}>
               Video uploaded successfully!
             </ThemedText>
-            <ThemedText style={styles.modalDetail} numberOfLines={2} selectable>
-              {successModal?.videoId}
-            </ThemedText>
             <ThemedText style={styles.modalDetail}>
               {successModal ? `${(successModal.size / 1024 / 1024).toFixed(2)} MB` : ""}
             </ThemedText>
 
+            <TouchableOpacity
+              onPress={() => {
+                if (successModal) {
+                  Linking.openURL(successModal.url);
+                }
+              }}
+              activeOpacity={0.7}
+              style={styles.modalLinkRow}
+            >
+              <MaterialIcons name="open-in-browser" size={16} color="#0A84FF" />
+              <ThemedText style={styles.modalLinkText}>Tap here to watch the video</ThemedText>
+            </TouchableOpacity>
+
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={[styles.modalButton, styles.modalButtonPrimary]}
-                onPress={() => successModal && Linking.openURL(successModal.url)}
-                activeOpacity={0.8}
-              >
-                <MaterialIcons name="open-in-browser" size={18} color="#ffffff" />
-                <ThemedText style={styles.modalButtonText}>Open Video</ThemedText>
-              </TouchableOpacity>
-
-              <TouchableOpacity
-                style={[styles.modalButton, styles.modalButtonSecondary]}
-                onPress={() => {
+                onPress={async () => {
+                  await handleDeleteDraftIfNeeded();
                   setSuccessModal(null);
                   router.dismissAll();
                 }}
                 activeOpacity={0.8}
               >
-                <ThemedText style={[styles.modalButtonText, styles.modalButtonTextDone]}>Done</ThemedText>
+                <ThemedText style={styles.modalButtonText}>Done</ThemedText>
               </TouchableOpacity>
             </View>
           </Pressable>
@@ -746,10 +783,35 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 4,
   },
+  modalLinkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 12,
+  },
+  modalLinkText: {
+    fontSize: 14,
+    color: "#0A84FF",
+    fontWeight: "500",
+    textDecorationLine: "underline",
+  },
+  deleteDraftRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    marginBottom: 16,
+  },
+  deleteDraftLabel: {
+    fontSize: 14,
+    color: "#ebebf5",
+    flex: 1,
+  },
   modalButtons: {
     flexDirection: "column",
     gap: 12,
-    marginTop: 20,
+    marginTop: 16,
     width: "100%",
   },
   modalButton: {
