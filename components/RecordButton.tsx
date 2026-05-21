@@ -1,6 +1,7 @@
 import { CameraView } from "expo-camera";
 import * as React from "react";
 import { Animated, StyleSheet, TouchableOpacity, View } from "react-native";
+import VideoConcatModule from "@/modules/video-concat";
 
 interface RecordButtonProps {
   cameraRef: React.RefObject<CameraView | null>;
@@ -9,11 +10,11 @@ interface RecordButtonProps {
   onRecordingComplete?: (
     videoUri: string | null,
     mode: "tap" | "hold",
-    duration: number
+    recordedDurationSeconds: number,
   ) => void;
   onRecordingProgress?: (
     currentDuration: number,
-    remainingTime: number
+    remainingTime: number,
   ) => void;
   holdDelay?: number;
   style?: any;
@@ -54,12 +55,14 @@ export default function RecordButton({
   const outerBorderScaleAnim = React.useRef(new Animated.Value(1)).current;
   const pulsingRef = React.useRef<Animated.CompositeAnimation | null>(null);
   const holdTimeoutRef = React.useRef<ReturnType<typeof setTimeout> | null>(
-    null
+    null,
   );
   const pressStartTimeRef = React.useRef<number>(0);
   const recordingPromiseRef = React.useRef<Promise<any> | null>(null);
+  const stopRequestedRef = React.useRef(false);
   const manuallyStoppedRef = React.useRef(false);
   const isHoldingRef = React.useRef(false);
+  const buttonTouchActiveRef = React.useRef(false);
 
   const recordingStartTimeRef = React.useRef<number>(0);
   const progressIntervalRef = React.useRef<ReturnType<
@@ -67,28 +70,55 @@ export default function RecordButton({
   > | null>(null);
 
   const remainingTime = totalDuration - usedDuration;
+  const getVideoDuration = async (uri: string): Promise<number> => {
+    try {
+      const startTime = Date.now();
+      const duration = await Promise.race([
+        VideoConcatModule.getDuration(uri),
+        new Promise<number>((_, reject) =>
+          setTimeout(() => reject(new Error("Timeout")), 500),
+        ),
+      ]);
+      const elapsed = Date.now() - startTime;
+      console.log(
+        `[RecordButton] Native duration: ${duration.toFixed(2)}s (${elapsed}ms)`,
+      );
+      return duration;
+    } catch (error) {
+      const fallbackDuration =
+        (Date.now() - recordingStartTimeRef.current) / 1000;
+      console.warn(
+        `[RecordButton] Native duration failed, using timestamp: ${fallbackDuration.toFixed(2)}s`,
+        error,
+      );
+      return fallbackDuration;
+    }
+  };
 
-  // Handle screen-level touch end for hold recording
   React.useEffect(() => {
+    // Stop hold recording when the screen touch ends after a button-initiated hold.
     if (
-      !screenTouchActive &&
-      buttonInitiatedRecording &&
       isRecording &&
-      recordingMode === "hold"
+      recordingMode === "hold" &&
+      buttonInitiatedRecording &&
+      !buttonTouchActiveRef.current &&
+      !screenTouchActive
     ) {
-      // Screen touch ended, stop hold recording
-      stopRecording();
+      stopRecording("screen-touch-ended");
       stopHoldVisualFeedback();
       setButtonInitiatedRecording(false);
     }
   }, [screenTouchActive, buttonInitiatedRecording, isRecording, recordingMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const startRecording = (mode: "tap" | "hold") => {
-    if (!cameraRef.current || isRecording || remainingTime <= 0) return;
+    const camera = cameraRef.current;
+    const canStart = !!camera && !isRecording && remainingTime > 0;
+    if (!canStart) return;
 
     setIsRecording(true);
     setRecordingMode(mode);
     setButtonInitiatedRecording(true);
+    stopRequestedRef.current = false;
     manuallyStoppedRef.current = false;
     recordingStartTimeRef.current = Date.now();
 
@@ -101,11 +131,11 @@ export default function RecordButton({
 
       onRecordingProgress?.(
         currentRecordingDuration,
-        Math.max(0, newRemainingTime)
+        Math.max(0, newRemainingTime),
       );
 
       if (newRemainingTime <= 0) {
-        stopRecording();
+        stopRecording("max-duration");
         if (mode === "hold") {
           stopHoldVisualFeedback();
         } else if (mode === "tap") {
@@ -143,24 +173,25 @@ export default function RecordButton({
       ]).start();
     }
 
-    recordingPromiseRef.current = cameraRef.current
+    recordingPromiseRef.current = camera
       .recordAsync({ maxDuration: sessionMaxDuration })
-      .then((video) => {
-        const recordingDuration =
+      .then(async (video) => {
+        let recordingDuration =
           (Date.now() - recordingStartTimeRef.current) / 1000;
 
         if (!manuallyStoppedRef.current && video?.uri) {
-          console.log("Recording saved:", video.uri);
+          console.log("[RecordButton] Recording saved:", video.uri);
+          recordingDuration = await getVideoDuration(video.uri);
         }
         onRecordingComplete?.(video?.uri || null, mode, recordingDuration);
         return video;
       })
-      .catch((error) => {
+      .catch(async (error) => {
         const recordingDuration =
           (Date.now() - recordingStartTimeRef.current) / 1000;
 
         if (!error.message?.includes("stopped")) {
-          console.log("Recording failed");
+          console.log("[RecordButton] Recording failed");
         }
         onRecordingComplete?.(null, mode, recordingDuration);
         return null;
@@ -176,6 +207,12 @@ export default function RecordButton({
         setButtonInitiatedRecording(false);
         recordingPromiseRef.current = null;
         manuallyStoppedRef.current = false;
+        buttonTouchActiveRef.current = false;
+        stopRequestedRef.current = false;
+        // Ensure hold visual feedback is stopped
+        if (isHoldingForRecord) {
+          stopHoldVisualFeedback();
+        }
       });
   };
 
@@ -196,7 +233,7 @@ export default function RecordButton({
             duration: 800,
             useNativeDriver: false,
           }),
-        ])
+        ]),
       );
       pulsingRef.current.start();
     };
@@ -217,14 +254,20 @@ export default function RecordButton({
     }).start();
   };
 
-  const stopRecording = async () => {
-    if (!cameraRef.current || !isRecording) return;
+  const stopRecording = async (reason?: string) => {
+    const camera = cameraRef.current;
+    const canStop = !!camera && isRecording;
+    if (stopRequestedRef.current) {
+      return;
+    }
+    if (!canStop) return;
 
+    stopRequestedRef.current = true;
     manuallyStoppedRef.current = true;
 
     try {
       if (recordingPromiseRef.current) {
-        cameraRef.current.stopRecording();
+        camera.stopRecording();
         await recordingPromiseRef.current;
       }
     } catch {
@@ -253,15 +296,16 @@ export default function RecordButton({
     // Quick press = tap, longer press was hold operation
     if (pressDuration < 200) {
       if (isRecording) {
-        stopRecording();
+        stopRecording("tap-press");
       } else {
         startRecording("tap");
       }
     }
   };
 
-  const handlePressIn = () => {
+  const handlePressIn = (event?: any) => {
     pressStartTimeRef.current = Date.now();
+    buttonTouchActiveRef.current = true;
 
     // Notify parent that button touch started
     onButtonTouchStart?.();
@@ -270,7 +314,7 @@ export default function RecordButton({
       startHoldVisualFeedback();
 
       holdTimeoutRef.current = setTimeout(() => {
-        if (isHoldingRef.current) {
+        if (isHoldingRef.current && buttonTouchActiveRef.current) {
           startRecording("hold");
         }
       }, holdDelay);
@@ -278,7 +322,8 @@ export default function RecordButton({
   };
 
   const handlePressOut = () => {
-    // Notify parent that button touch ended
+    buttonTouchActiveRef.current = false;
+
     onButtonTouchEnd?.();
 
     if (holdTimeoutRef.current) {
@@ -286,18 +331,28 @@ export default function RecordButton({
       holdTimeoutRef.current = null;
     }
 
-    // Only stop hold recording on button press out if we're not using screen-level touch detection
-    // or if the screen touch is also inactive
     if (isRecording && recordingMode === "hold") {
-      // If we have screen-level touch coordination, let the useEffect handle stopping
-      // Otherwise, stop immediately on press out
-      if (!onButtonTouchStart || !screenTouchActive) {
-        stopRecording();
+      const dragToZoomActive = screenTouchActive;
+
+      if (!dragToZoomActive) {
+        stopRecording("hold-ended");
         stopHoldVisualFeedback();
         setButtonInitiatedRecording(false);
+      } else {
+        // Finger moved to screen - continue recording during drag-to-zoom
       }
     } else if (isHoldingForRecord) {
       stopHoldVisualFeedback();
+    }
+  };
+
+  const handleTouchEnd = () => {
+    if (buttonTouchActiveRef.current) {
+      setTimeout(() => {
+        if (buttonTouchActiveRef.current) {
+          handlePressOut();
+        }
+      }, 10);
     }
   };
 
@@ -325,24 +380,25 @@ export default function RecordButton({
       />
 
       {/* Static center button with tap animation only */}
-      <TouchableOpacity
-        style={styles.touchableArea}
-        onPress={handleRecordPress}
-        onPressIn={handlePressIn}
-        onPressOut={handlePressOut}
-        activeOpacity={0.8}
-      >
-        <Animated.View
-          style={[
-            styles.innerButton,
-            {
-              transform: [{ scale: scaleAnim }],
-              borderRadius: borderRadiusAnim,
-              backgroundColor: "#ff0000",
-            },
-          ]}
-        />
-      </TouchableOpacity>
+      <View style={styles.touchableArea} onTouchEnd={handleTouchEnd}>
+        <TouchableOpacity
+          onPress={handleRecordPress}
+          onPressIn={handlePressIn}
+          onPressOut={handlePressOut}
+          activeOpacity={0.8}
+        >
+          <Animated.View
+            style={[
+              styles.innerButton,
+              {
+                transform: [{ scale: scaleAnim }],
+                borderRadius: borderRadiusAnim,
+                backgroundColor: "#ff0000",
+              },
+            ]}
+          />
+        </TouchableOpacity>
+      </View>
     </View>
   );
 }

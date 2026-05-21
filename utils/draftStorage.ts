@@ -1,20 +1,32 @@
 import { RecordingSegment } from "@/components/RecordingProgressBar";
 import { fileStore } from "@/utils/fileStore";
+import {
+  getUploadConfigsForDraftIds,
+  clearUploadConfigForDraft,
+} from "@/utils/uploadConfig";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { generateVideoThumbnail } from "./videoThumbnails";
 import * as Crypto from "expo-crypto";
 
 export type DraftMode = "camera" | "upload";
 
+/** Per-draft upload config (server URL + token), e.g. Pulse Vault vs Pulse Clip */
+export interface DraftUploadConfig {
+  server: string;
+  token: string;
+}
+
 export interface Draft {
   id: string;
   mode: DraftMode;
   segments: RecordingSegment[];
-  totalDuration: number;
+  maxDurationLimitSeconds: number;
   createdAt: Date;
   lastModified: Date;
   thumbnail?: string;
   name?: string;
+  /** Upload server + token for this draft (set when opened via QR); each draft can have its own server */
+  uploadConfig?: DraftUploadConfig;
 }
 
 const DRAFTS_STORAGE_KEY = "recording_drafts";
@@ -28,9 +40,13 @@ const DRAFTS_STORAGE_KEY = "recording_drafts";
 export class DraftStorage {
   static async saveDraft(
     segments: RecordingSegment[],
-    totalDuration: number,
+    maxDurationLimitSeconds: number,
     mode: DraftMode = "camera",
-    customId?: string
+    customId?: string,
+    options?: {
+      createdAt?: Date;
+      lastModified?: Date;
+    }
   ): Promise<string> {
     try {
       const existingDrafts = await this.getAllDrafts();
@@ -50,21 +66,31 @@ export class DraftStorage {
         );
         // Convert relative path to absolute path for thumbnail generation
         const absoluteUri = fileStore.toAbsolutePath(segments[0].uri);
-        const tempThumb = await generateVideoThumbnail(absoluteUri);
-        if (tempThumb) {
-          await fileStore.ensureDraftDirs(targetId);
-          thumbnailUri = await fileStore.importThumbnail({
-            draftId: targetId,
-            srcUri: tempThumb,
-            name: "thumb",
-          });
-          console.log(
-            `[DraftStorage] Thumbnail generated and imported for draft: ${targetId}`
+        try {
+          const tempThumb = await generateVideoThumbnail(absoluteUri);
+          if (tempThumb) {
+            await fileStore.ensureDraftDirs(targetId);
+            thumbnailUri = await fileStore.importThumbnail({
+              draftId: targetId,
+              srcUri: tempThumb,
+              name: "thumb",
+            });
+            console.log(
+              `[DraftStorage] Thumbnail generated and imported for draft: ${targetId}`
+            );
+          } else {
+            console.log(
+              `[DraftStorage] Failed to generate thumbnail for draft: ${targetId}`
+            );
+          }
+        } catch (thumbError) {
+          // Thumbnail generation/import failed - continue without thumbnail
+          // This can happen if cache was cleared and we're recovering
+          console.warn(
+            `[DraftStorage] Thumbnail processing failed for draft ${targetId}:`,
+            thumbError
           );
-        } else {
-          console.log(
-            `[DraftStorage] Failed to generate thumbnail for draft: ${targetId}`
-          );
+          thumbnailUri = undefined;
         }
       }
 
@@ -80,9 +106,9 @@ export class DraftStorage {
         id: newDraftId,
         mode,
         segments,
-        totalDuration,
-        createdAt: existingDraft?.createdAt || now,
-        lastModified: now,
+        maxDurationLimitSeconds,
+        createdAt: options?.createdAt || existingDraft?.createdAt || now,
+        lastModified: options?.lastModified || now,
         thumbnail: thumbnailUri,
         name: existingDraft?.name, // Preserve existing name if present
       };
@@ -98,7 +124,7 @@ export class DraftStorage {
       );
 
       console.log(
-        `[DraftStorage] Saved draft: ${newDraft.id} (${segments.length} segments, ${totalDuration}s, mode: ${mode})`
+        `[DraftStorage] Saved draft: ${newDraft.id} (${segments.length} segments, ${maxDurationLimitSeconds}s, mode: ${mode})`
       );
       return newDraft.id;
     } catch (error) {
@@ -110,7 +136,7 @@ export class DraftStorage {
   static async updateDraft(
     id: string,
     segments: RecordingSegment[],
-    totalDuration: number
+    maxDurationLimitSeconds: number
   ): Promise<void> {
     try {
       const existingDrafts = await this.getAllDrafts();
@@ -120,7 +146,7 @@ export class DraftStorage {
           ? {
               ...draft,
               segments,
-              totalDuration,
+              maxDurationLimitSeconds,
               lastModified: new Date(),
               // Keep existing thumbnail and name - don't regenerate
             }
@@ -132,7 +158,7 @@ export class DraftStorage {
         JSON.stringify(updatedDrafts)
       );
       console.log(
-        `[DraftStorage] Updated draft: ${id} (${segments.length} segments, ${totalDuration}s)`
+        `[DraftStorage] Updated draft: ${id} (${segments.length} segments, ${maxDurationLimitSeconds}s)`
       );
     } catch (error) {
       console.error("Error updating draft:", error);
@@ -192,18 +218,60 @@ export class DraftStorage {
       if (!draftsJson) return [];
 
       const drafts = JSON.parse(draftsJson);
-      const parsedDrafts = drafts.map((draft: any) => ({
+      const parsedDrafts = drafts.map((draft: any) => {
+        // Migrate segment duration field for backward compatibility
+        let segmentMigrationCount = 0;
+        const migratedSegments = (draft.segments || []).map((segment: any) => {
+          // Check if migration is needed (has old field but not new field)
+          const needsMigration = segment.duration !== undefined && segment.recordedDurationSeconds === undefined;
+          if (needsMigration) {
+            segmentMigrationCount++;
+          }
+          return {
+            ...segment,
+            recordedDurationSeconds: segment.recordedDurationSeconds ?? segment.duration,
+          };
+        });
+
+        // Migrate draft duration field for backward compatibility
+        const needsDraftDurationMigration = draft.totalDuration !== undefined && draft.maxDurationLimitSeconds === undefined;
+        const maxDurationLimitSeconds = draft.maxDurationLimitSeconds ?? draft.totalDuration;
+
+        // Log migrations once per draft (not per segment) to reduce log noise
+        if (segmentMigrationCount > 0) {
+          console.log(
+            `[DraftStorage] Migrated ${segmentMigrationCount} segment(s) in draft ${draft.id}: duration → recordedDurationSeconds`
+          );
+        }
+        if (needsDraftDurationMigration) {
+          console.log(
+            `[DraftStorage] Migrated draft ${draft.id}: totalDuration → maxDurationLimitSeconds`
+          );
+        }
+
+        return {
+          ...draft,
+          createdAt: new Date(draft.createdAt),
+          lastModified: new Date(draft.lastModified || draft.createdAt), // Handle existing drafts
+          mode: draft.mode || "camera", // Default to camera for older drafts
+          name: draft.name || undefined, // Preserve name if it exists
+          maxDurationLimitSeconds,
+          segments: migratedSegments,
+        };
+      });
+
+      // Merge per-draft upload config (each draft can have its own server, e.g. Pulse Vault vs Pulse Clip)
+      const draftIds = parsedDrafts.map((d: Draft) => d.id);
+      const uploadConfigs = await getUploadConfigsForDraftIds(draftIds);
+      const draftsWithConfig = parsedDrafts.map((draft: Draft) => ({
         ...draft,
-        createdAt: new Date(draft.createdAt),
-        lastModified: new Date(draft.lastModified || draft.createdAt), // Handle existing drafts
-        mode: draft.mode || "camera", // Default to camera for older drafts
-        name: draft.name || undefined, // Preserve name if it exists
+        uploadConfig: uploadConfigs.get(draft.id) ?? draft.uploadConfig,
       }));
 
       // Filter by mode if specified
       return mode
-        ? parsedDrafts.filter((draft: Draft) => draft.mode === mode)
-        : parsedDrafts;
+        ? draftsWithConfig.filter((draft: Draft) => draft.mode === mode)
+        : draftsWithConfig;
     } catch (error) {
       console.error("Error getting drafts:", error);
       return [];
@@ -257,7 +325,7 @@ export class DraftStorage {
               draft.segments.length - validSegments.length
             } missing)`
           );
-          await this.updateDraft(id, validSegments, draft.totalDuration);
+          await this.updateDraft(id, validSegments, draft.maxDurationLimitSeconds);
           draft.segments = validSegments;
         }
 
@@ -286,6 +354,8 @@ export class DraftStorage {
         }
       }
 
+      await clearUploadConfigForDraft(id);
+
       const drafts = await this.getAllDrafts();
       const updatedDrafts = drafts.filter((draft) => draft.id !== id);
       await AsyncStorage.setItem(
@@ -299,6 +369,28 @@ export class DraftStorage {
       );
     } catch (error) {
       console.error("Error deleting draft:", error);
+      throw error;
+    }
+  }
+
+  static async updateDraftMode(
+    id: string,
+    mode: DraftMode
+  ): Promise<void> {
+    try {
+      const existingDrafts = await this.getAllDrafts();
+      const updatedDrafts = existingDrafts.map((draft) =>
+        draft.id === id
+          ? { ...draft, mode, lastModified: new Date() }
+          : draft
+      );
+      await AsyncStorage.setItem(
+        DRAFTS_STORAGE_KEY,
+        JSON.stringify(updatedDrafts)
+      );
+      console.log(`[DraftStorage] Updated draft mode: ${id} -> ${mode}`);
+    } catch (error) {
+      console.error("Error updating draft mode:", error);
       throw error;
     }
   }

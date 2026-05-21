@@ -1,39 +1,68 @@
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
 import { useVideoPlayer, VideoView } from "expo-video";
+import * as VideoThumbnails from "expo-video-thumbnails";
 import * as Sharing from "expo-sharing";
 import { MaterialIcons } from "@expo/vector-icons";
 import React, { useCallback, useEffect, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
+  Linking,
+  Modal,
+  Pressable,
   StyleSheet,
-  TextInput,
   TouchableOpacity,
   View,
+  Dimensions,
+  Image,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
-import * as FileSystem from "expo-file-system";
+import { uploadVideo } from "@/utils/tusUpload";
+import { getUploadConfigForDraft } from "@/utils/uploadConfig";
+import { DraftStorage } from "@/utils/draftStorage";
+import { useDeleteDraftPreference } from "@/hooks/useDeleteDraftPreference";
+
+const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
 export default function MergedVideoScreen() {
-  const { videoUri, draftId } = useLocalSearchParams<{
+  const { videoUri, draftId, videoid } = useLocalSearchParams<{
     videoUri: string;
     draftId: string;
+    videoid?: string;
   }>();
   const insets = useSafeAreaInsets();
   const [isLoading, setIsLoading] = useState(true);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [uploadLink, setUploadLink] = useState("");
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [hasUploadConfig, setHasUploadConfig] = useState(false);
+  const [uploadServer, setUploadServer] = useState<string | null>(null);
+  const [thumbnailUri, setThumbnailUri] = useState<string | null>(null);
+  const [successModal, setSuccessModal] = useState<{
+    videoId: string;
+    size: number;
+    url: string;
+  } | null>(null);
+  const { deleteDraftOnDone, updateDeleteDraftOnDone } = useDeleteDraftPreference();
+
+  const handleDeleteDraftIfNeeded = useCallback(async () => {
+    if (deleteDraftOnDone && draftId) {
+      try {
+        await DraftStorage.deleteDraft(draftId);
+      } catch (e) {
+        console.warn("[MergedVideo] Failed to delete draft after upload:", e);
+      }
+    }
+  }, [deleteDraftOnDone, draftId]);
 
   const player = useVideoPlayer(videoUri, (player) => {
-    if (player) {
-      player.loop = false;
-      player.muted = false;
-      player.currentTime = 0;
-    }
+    player.loop = false;
+    player.muted = false;
+    player.currentTime = 0;
+    player.staysActiveInBackground = true; 
+    // player.showNowPlayingNotification=true
   });
 
   useEffect(() => {
@@ -41,9 +70,23 @@ export default function MergedVideoScreen() {
       if (videoUri) {
         try {
           setIsLoading(true);
+          
+          // Generate thumbnail
+          try {
+            const { uri } = await VideoThumbnails.getThumbnailAsync(
+              videoUri,
+              {
+                time: 0,
+              }
+            );
+            setThumbnailUri(uri);
+          } catch (thumbError) {
+            console.error("Failed to generate thumbnail:", thumbError);
+          }
+
           await player.replaceAsync(videoUri);
-          // Don't auto-play in thumbnail mode
           player.pause();
+          player.currentTime = 0;
         } catch (error) {
           console.error("Failed to load merged video:", error);
           Alert.alert("Error", "Failed to load merged video");
@@ -56,12 +99,15 @@ export default function MergedVideoScreen() {
     setupPlayer();
   }, [videoUri, player]);
 
-  // Pause video when not in fullscreen
+  // Check upload config (set when a per-draft upload QR was scanned)
   useEffect(() => {
-    if (!isFullscreen) {
-      player.pause();
-    }
-  }, [isFullscreen, player]);
+    const checkUploadConfig = async () => {
+      const config = draftId ? await getUploadConfigForDraft(draftId) : null;
+      setHasUploadConfig(!!config);
+      setUploadServer(config?.server ?? null);
+    };
+    checkUploadConfig();
+  }, [draftId]);
 
   // Cleanup player on component unmount
   useEffect(() => {
@@ -70,7 +116,7 @@ export default function MergedVideoScreen() {
         if (player && typeof player.pause === "function") {
           player.pause();
         }
-      } catch (error) {
+      } catch {
         // Silently ignore - player is already destroyed
       }
     };
@@ -84,6 +130,7 @@ export default function MergedVideoScreen() {
     if (!isFullscreen) {
       // Enter fullscreen and start playback
       setIsFullscreen(true);
+      player.currentTime = 0; // Reset to beginning
       player.play();
     } else {
       // Exit fullscreen and pause
@@ -115,20 +162,75 @@ export default function MergedVideoScreen() {
     }
   };
 
-  const uploadVideo = async () => {
+  const canUploadWithDestination = !!draftId && hasUploadConfig;
+
+  const handleUpload = async () => {
     if (!videoUri) return;
 
-    if (!uploadLink) {
-      Alert.alert("Upload Link Required", "Please enter an upload link first.");
+    if (!draftId) {
+      Alert.alert(
+        "Upload not available",
+        "This recording has no draft. Save as draft first.",
+        [{ text: "OK" }]
+      );
       return;
     }
 
-    // TODO: Implement upload logic using uploadLink
-    console.log("Upload to:", uploadLink);
-    Alert.alert(
-      "Upload Logic",
-      "Upload functionality will be implemented here."
-    );
+    const config = await getUploadConfigForDraft(draftId);
+    if (!config) {
+      Alert.alert(
+        "Server not set up for upload",
+        "This recording wasn't opened from an upload QR. Open via an upload deeplink to enable upload.",
+        [{ text: "OK" }]
+      );
+      return;
+    }
+    const serverUrl = config.server;
+    const uploadToken = config.token;
+
+    try {
+      setIsUploading(true);
+      setUploadProgress(0);
+
+      const filename = `draft-${draftId}.mp4`;
+      const result = await uploadVideo(
+        videoUri,
+        filename,
+        (progress) => setUploadProgress(progress.percentage),
+        draftId,
+        videoid,
+      );
+
+      const normalizedServerUrl = serverUrl.replace(/\/$/, "");
+      const baseUrl = `${normalizedServerUrl}/${result.videoId}`;
+      const watchUrl = uploadToken
+        ? `${baseUrl}?token=${encodeURIComponent(uploadToken)}`
+        : baseUrl;
+      setSuccessModal({ videoId: result.videoId, size: result.size, url: watchUrl });
+    } catch (error) {
+      console.error("[Upload] Upload failed:", error);
+      const errorMessage =
+        error instanceof Error ? error.message : "Failed to upload video. Please try again.";
+      
+      // Check if it's a localhost error and provide helpful solution
+      const isLocalhostError = errorMessage.includes("localhost") || errorMessage.includes("127.0.0.1");
+      
+      Alert.alert(
+        "Upload Failed",
+        isLocalhostError
+          ? `${errorMessage}\n\n💡 Solution: Regenerate QR code with your computer's IP address:\n\n1. Find your IP: ifconfig | grep "inet "\n2. Run: PULSEVAULT_URL="http://YOUR_IP:3000" ./test-deeplink.sh\n3. Scan the new QR code`
+          : errorMessage,
+        [
+          {
+            text: "OK",
+            style: "default",
+          },
+        ]
+      );
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(0);
+    }
   };
 
   if (isLoading) {
@@ -163,7 +265,8 @@ export default function MergedVideoScreen() {
         <ThemedText style={styles.headerTitle}>Upload Video</ThemedText>
         <View style={styles.headerSpacer} />
       </View>
-
+    
+      {!isFullscreen && (
       <View style={styles.content}>
         {/* Video Thumbnail */}
         <View style={styles.videoSection}>
@@ -171,68 +274,118 @@ export default function MergedVideoScreen() {
             style={styles.videoThumbnail}
             onPress={toggleFullscreen}
           >
-            <VideoView
-              player={player}
-              style={styles.thumbnailVideo}
-              allowsFullscreen={false}
-              allowsPictureInPicture={false}
-              showsTimecodes={false}
-              requiresLinearPlayback={false}
-              contentFit="cover"
-              nativeControls={false}
-            />
+            {thumbnailUri ? (
+              <Image 
+                source={{ uri: thumbnailUri }} 
+                style={styles.thumbnailImage}
+                resizeMode="cover"
+              />
+            ) : (
+              <View style={styles.thumbnailPlaceholder}>
+                <MaterialIcons name="videocam" size={60} color="#666" />
+              </View>
+            )}
             <View style={styles.playOverlay}>
-              <MaterialIcons name="play-arrow" size={40} color="#ffffff" />
+              <MaterialIcons name="play-arrow" size={60} color="#ffffff" />
             </View>
           </TouchableOpacity>
         </View>
 
-        {/* Upload Link Input */}
-        <View style={styles.inputSection}>
-          <ThemedText style={styles.inputLabel}>Upload Link</ThemedText>
-          <TextInput
-            style={styles.uploadLinkInput}
-            placeholder="Paste your organization's upload link here"
-            placeholderTextColor="#666"
-            value={uploadLink}
-            onChangeText={setUploadLink}
-            autoCapitalize="none"
-            keyboardType="url"
-            returnKeyType="done"
-            blurOnSubmit={true}
-            onSubmitEditing={() => {
-              // Dismiss keyboard when done is pressed
-            }}
-          />
-        </View>
+        {/* Upload Info */}
+        {hasUploadConfig && uploadServer && (
+          <View style={styles.inputSection}>
+            <ThemedText style={styles.inputLabel}>Uploading to</ThemedText>
+            <View style={styles.serverChip}>
+              <MaterialIcons name="link" size={14} color="#ffffff" />
+              <ThemedText style={styles.serverChipText} numberOfLines={1}>
+                {uploadServer
+                  .replace(/^https?:\/\//, "")
+                  .replace(/\/$/, "")}
+              </ThemedText>
+            </View>
+          </View>
+        )}
+
+        {!hasUploadConfig && (
+          <View style={styles.inputSection}>
+            <ThemedText style={styles.inputLabel}>
+              {draftId ? "Not linked to a server" : "Upload not available"}
+            </ThemedText>
+            <ThemedText style={styles.uploadInfoText}>
+              {draftId
+                ? "This recording is saved as a draft. To upload it later, scan an upload QR code and choose this draft from the list — that links it to a server, and the Upload button will appear here."
+                : "Save as draft first to upload."}
+            </ThemedText>
+          </View>
+        )}
+
+        {/* Upload Progress Bar */}
+        {isUploading && (
+          <View style={styles.progressSection}>
+            <View style={styles.progressBarContainer}>
+              <View
+                style={[
+                  styles.progressBar,
+                  { width: `${uploadProgress}%` },
+                ]}
+              />
+            </View>
+            <ThemedText style={styles.progressText}>
+              {Math.round(uploadProgress)}% uploaded
+            </ThemedText>
+          </View>
+        )}
+
+        {/* Delete draft after upload toggle */}
+        {hasUploadConfig && draftId && (
+          <TouchableOpacity
+            style={styles.deleteDraftRow}
+            onPress={() => updateDeleteDraftOnDone(!deleteDraftOnDone)}
+            activeOpacity={0.7}
+            disabled={isUploading}
+          >
+            <MaterialIcons
+              name={deleteDraftOnDone ? "check-box" : "check-box-outline-blank"}
+              size={22}
+              color={deleteDraftOnDone ? "#0A84FF" : "#8e8e93"}
+            />
+            <ThemedText style={styles.deleteDraftLabel}>Delete draft after upload</ThemedText>
+          </TouchableOpacity>
+        )}
 
         {/* Action Buttons */}
         <View style={styles.actionButtons}>
-          <TouchableOpacity
-            style={[
-              styles.uploadButton,
-              isUploading && styles.uploadButtonDisabled,
-            ]}
-            onPress={uploadVideo}
-            activeOpacity={0.8}
-            disabled={isUploading}
-          >
-            {isUploading ? (
-              <ActivityIndicator size="small" color="#ffffff" />
-            ) : (
-              <MaterialIcons name="cloud-upload" size={20} color="#ffffff" />
-            )}
-            <ThemedText style={styles.buttonText}>
-              {isUploading ? "Uploading..." : "Upload to Cloud"}
-            </ThemedText>
-          </TouchableOpacity>
+          {canUploadWithDestination && (
+            <>
+              <TouchableOpacity
+                style={[
+                  styles.uploadButton,
+                  isUploading && styles.uploadButtonDisabled,
+                ]}
+                onPress={handleUpload}
+                activeOpacity={0.8}
+                disabled={isUploading}
+              >
+                {isUploading ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <MaterialIcons name="cloud-upload" size={20} color="#ffffff" />
+                )}
+                <ThemedText style={styles.buttonText}>
+                  {isUploading
+                    ? `Uploading... ${Math.round(uploadProgress)}%`
+                    : "Upload to Cloud"}
+                </ThemedText>
+              </TouchableOpacity>
 
-          {/* Separator */}
-          <View style={styles.separator}>
-            <View style={styles.separatorLine} />
-            <ThemedText style={styles.separatorText}>or</ThemedText>
-            <View style={styles.separatorLine} />
-          </View>
+              {/* Separator */}
+              <View style={styles.separator}>
+                <View style={styles.separatorLine} />
+                <ThemedText style={styles.separatorText}>or</ThemedText>
+                <View style={styles.separatorLine} />
+              </View>
+            </>
+          )}
 
           <TouchableOpacity
             style={styles.saveButton}
@@ -244,22 +397,22 @@ export default function MergedVideoScreen() {
           </TouchableOpacity>
         </View>
       </View>
+      )}
 
       {/* Fullscreen Video Overlay */}
       {isFullscreen && (
         <View style={styles.fullscreenOverlay}>
-          <View style={styles.fullscreenVideo}>
-            <VideoView
-              player={player}
-              style={styles.fullscreenVideoPlayer}
-              allowsFullscreen={true}
-              allowsPictureInPicture={false}
-              showsTimecodes={false}
-              requiresLinearPlayback={true}
-              contentFit="cover"
-              nativeControls={true}
-            />
-          </View>
+          <VideoView
+            player={player}
+            style={styles.fullscreenVideoPlayer}
+            allowsFullscreen={false}
+            allowsPictureInPicture={false}
+            showsTimecodes={true}
+            requiresLinearPlayback={true}
+            contentFit="contain"
+            nativeControls={true}
+            surfaceType="textureView"
+          />
 
           <TouchableOpacity
             style={styles.fullscreenCloseButton}
@@ -269,6 +422,66 @@ export default function MergedVideoScreen() {
           </TouchableOpacity>
         </View>
       )}
+
+      {/* Upload Success Modal */}
+      <Modal
+        visible={successModal !== null}
+        transparent
+        animationType="fade"
+        onRequestClose={async () => {
+          await handleDeleteDraftIfNeeded();
+          setSuccessModal(null);
+          router.dismissAll();
+        }}
+      >
+        <Pressable
+          style={styles.modalBackdrop}
+          onPress={async () => {
+            await handleDeleteDraftIfNeeded();
+            setSuccessModal(null);
+            router.dismissAll();
+          }}
+        >
+          <Pressable style={styles.modalCard} onPress={() => {}}
+          >
+            <MaterialIcons name="check-circle" size={52} color="#30d158" style={styles.modalIcon} />
+            <ThemedText style={styles.modalTitle}>Upload Successful</ThemedText>
+            <ThemedText style={styles.modalBody}>
+              Video uploaded successfully!
+            </ThemedText>
+            <ThemedText style={styles.modalDetail}>
+              {successModal ? `${(successModal.size / 1024 / 1024).toFixed(2)} MB` : ""}
+            </ThemedText>
+
+            <TouchableOpacity
+              onPress={() => {
+                if (successModal) {
+                  Linking.openURL(successModal.url);
+                }
+              }}
+              activeOpacity={0.7}
+              style={styles.modalLinkRow}
+            >
+              <MaterialIcons name="open-in-browser" size={16} color="#0A84FF" />
+              <ThemedText style={styles.modalLinkText}>Tap here to watch the video</ThemedText>
+            </TouchableOpacity>
+
+            <View style={styles.modalButtons}>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.modalButtonPrimary]}
+                onPress={async () => {
+                  await handleDeleteDraftIfNeeded();
+                  setSuccessModal(null);
+                  router.dismissAll();
+                }}
+                activeOpacity={0.8}
+              >
+                <ThemedText style={styles.modalButtonText}>Done</ThemedText>
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </ThemedView>
   );
 }
@@ -314,9 +527,16 @@ const styles = StyleSheet.create({
     backgroundColor: "#333",
     position: "relative",
   },
-  thumbnailVideo: {
+  thumbnailImage: {
     width: "100%",
     height: "100%",
+  },
+  thumbnailPlaceholder: {
+    width: "100%",
+    height: "100%",
+    backgroundColor: "#1a1a1a",
+    justifyContent: "center",
+    alignItems: "center",
   },
   staticThumbnail: {
     width: "100%",
@@ -390,6 +610,83 @@ const styles = StyleSheet.create({
   },
   uploadButtonDisabled: {
     backgroundColor: "#666",
+    opacity: 0.5,
+  },
+  uploadInfoText: {
+    fontSize: 14,
+    color: "#999",
+    marginTop: 4,
+  },
+  serverChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    alignSelf: "flex-start",
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 999,
+    backgroundColor: "#1a1a1a",
+    borderWidth: 1,
+    borderColor: "#333",
+    maxWidth: "100%",
+  },
+  serverChipText: {
+    color: "#ffffff",
+    fontSize: 13,
+    fontWeight: "500",
+    flexShrink: 1,
+  },
+  destinationList: {
+    marginTop: 8,
+    gap: 6,
+  },
+  destinationItem: {
+    flexDirection: "row",
+    alignItems: "center",
+    padding: 12,
+    borderRadius: 8,
+    backgroundColor: "#1a1a1a",
+    borderWidth: 1,
+    borderColor: "#333",
+    gap: 10,
+  },
+  destinationItemSelected: {
+    borderColor: "#0A84FF",
+    backgroundColor: "#0A84FF18",
+  },
+  destinationItemContent: {
+    flex: 1,
+  },
+  destinationItemName: {
+    fontSize: 15,
+    fontWeight: "600",
+    color: "#ffffff",
+  },
+  destinationItemServer: {
+    fontSize: 12,
+    color: "#999",
+    marginTop: 2,
+  },
+  progressSection: {
+    paddingHorizontal: 16,
+    marginBottom: 16,
+  },
+  progressBarContainer: {
+    height: 4,
+    backgroundColor: "#333",
+    borderRadius: 2,
+    overflow: "hidden",
+    marginBottom: 8,
+  },
+  progressBar: {
+    height: "100%",
+    backgroundColor: "#ff0000",
+    borderRadius: 2,
+  },
+  progressText: {
+    fontSize: 12,
+    color: "#999",
+    textAlign: "center",
   },
   separator: {
     flexDirection: "row",
@@ -429,16 +726,13 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: 0,
     backgroundColor: "#000",
-    zIndex: 1000,
-  },
-  fullscreenVideo: {
-    flex: 1,
     justifyContent: "center",
     alignItems: "center",
+    zIndex: 1000,
   },
   fullscreenVideoPlayer: {
-    width: "100%",
-    height: "100%",
+    width: SCREEN_WIDTH,
+    height: SCREEN_HEIGHT,
   },
   fullscreenCloseButton: {
     position: "absolute",
@@ -451,5 +745,96 @@ const styles = StyleSheet.create({
     justifyContent: "center",
     alignItems: "center",
     zIndex: 1001,
+  },
+  modalBackdrop: {
+    flex: 1,
+    backgroundColor: "rgba(0, 0, 0, 0.65)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  modalCard: {
+    backgroundColor: "#1c1c1e",
+    borderRadius: 20,
+    padding: 28,
+    width: "100%",
+    maxWidth: 380,
+    alignItems: "center",
+  },
+  modalIcon: {
+    marginBottom: 12,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: "700",
+    color: "#ffffff",
+    marginBottom: 8,
+    textAlign: "center",
+  },
+  modalBody: {
+    fontSize: 15,
+    color: "#ebebf5cc",
+    textAlign: "center",
+    marginBottom: 12,
+  },
+  modalDetail: {
+    fontSize: 13,
+    color: "#8e8e93",
+    textAlign: "center",
+    marginBottom: 4,
+  },
+  modalLinkRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 6,
+    marginTop: 12,
+  },
+  modalLinkText: {
+    fontSize: 14,
+    color: "#0A84FF",
+    fontWeight: "500",
+    textDecorationLine: "underline",
+  },
+  deleteDraftRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    paddingHorizontal: 16,
+    marginBottom: 16,
+  },
+  deleteDraftLabel: {
+    fontSize: 14,
+    color: "#ebebf5",
+    flex: 1,
+  },
+  modalButtons: {
+    flexDirection: "column",
+    gap: 12,
+    marginTop: 16,
+    width: "100%",
+  },
+  modalButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: 12,
+    paddingVertical: 14,
+    paddingHorizontal: 20,
+    gap: 8,
+  },
+  modalButtonPrimary: {
+    backgroundColor: "#0A84FF",
+  },
+  modalButtonSecondary: {
+    backgroundColor: "#2c2c2e",
+  },
+  modalButtonText: {
+    fontSize: 16,
+    fontWeight: "600",
+    color: "#ffffff",
+  },
+  modalButtonTextDone: {
+    color: "#ebebf5",
   },
 });

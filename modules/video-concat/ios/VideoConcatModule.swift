@@ -1,14 +1,13 @@
 import ExpoModulesCore
 import AVFoundation
 
-/// Represents a video segment with optional trimming points
 struct RecordingSegment: Record {
     @Field
     var uri: String
     @Field
-    var inMs: Int? = nil
+    var trimStartTimeMs: Double? = nil
     @Field
-    var outMs: Int? = nil
+    var trimEndTimeMs: Double? = nil
 }
 
 /// Native module for concatenating multiple video segments into a single video file.
@@ -20,11 +19,35 @@ public class VideoConcatModule: Module {
         
         Events("onProgress")
         
+        AsyncFunction("getDuration") { (uri: String) -> Double in
+            guard let url = URL(string: uri) else {
+                throw NSError(
+                    domain: "VideoConcat",
+                    code: 10,
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid URI: \(uri)"]
+                )
+            }
+            
+            let asset = AVURLAsset(url: url)
+            let duration = try await asset.load(.duration)
+            let durationSeconds = CMTimeGetSeconds(duration)
+            
+            guard durationSeconds.isFinite && durationSeconds > 0 else {
+                throw NSError(
+                    domain: "VideoConcat",
+                    code: 11,
+                    userInfo: [NSLocalizedDescriptionKey: "Invalid duration: \(durationSeconds)"]
+                )
+            }
+            
+            return durationSeconds
+        }
+        
         AsyncFunction("export") { (segments: [RecordingSegment], draftId: String) -> String in
             
             // Create a mutable composition to hold the concatenated video
             let composition = AVMutableComposition()
-            
+
             // Create video and audio tracks for the composition
             guard let videoTrack = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
                   let audioTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -40,7 +63,7 @@ public class VideoConcatModule: Module {
                 "currentSegment": 0,
                 "phase": "preparing"
             ])
-            
+
             for (index, segment) in segments.enumerated() {
                 guard let url = URL(string: segment.uri) else { continue }
                 
@@ -52,25 +75,55 @@ public class VideoConcatModule: Module {
                     continue
                 }
                 
-                // Load track properties for proper handling
-                let naturalSize = try await sourceVideoTrack.load(.naturalSize)
-                let preferredTransform = try await sourceVideoTrack.load(.preferredTransform)
                 let fullTimeRange = try await sourceVideoTrack.load(.timeRange)
                 
                 // Calculate the time range based on in/out points
                 let timeRange = calculateTimeRange(
                     fullRange: fullTimeRange,
-                    inMs: segment.inMs,
-                    outMs: segment.outMs
+                    inMs: segment.trimStartTimeMs,
+                    outMs: segment.trimEndTimeMs
                 )
                 
+                guard timeRange.duration.value > 0 else {
+                    throw NSError(
+                        domain: "VideoConcat", code: 4,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Invalid trim range for segment \(index + 1): duration is zero or negative"
+                        ])
+                }
+                
                 // Insert the video track into the composition at the current time
-                try videoTrack.insertTimeRange(timeRange, of: sourceVideoTrack, at: currentTime)
+                do {
+                    try videoTrack.insertTimeRange(timeRange, of: sourceVideoTrack, at: currentTime)
+                } catch {
+                    throw NSError(
+                        domain: "VideoConcat", code: 5,
+                        userInfo: [
+                            NSLocalizedDescriptionKey:
+                                "Failed to insert video track for segment \(index + 1): \(error.localizedDescription)"
+                        ])
+                }
                 
                 // Insert audio track if available
+                // Use the audio track's own timeRange to avoid AAC stream corruption
                 let audioTracks = try await asset.loadTracks(withMediaType: .audio)
                 if let sourceAudioTrack = audioTracks.first {
-                    try audioTrack.insertTimeRange(timeRange, of: sourceAudioTrack, at: currentTime)
+                    // Get the audio track's actual time range (may have different timescale than video)
+                    let audioFullTimeRange = try await sourceAudioTrack.load(.timeRange)
+                    
+                    // Calculate the audio trim range using the same in/out points but with audio's timescale
+                    let audioTrimRange = calculateTimeRange(
+                        fullRange: audioFullTimeRange,
+                        inMs: segment.trimStartTimeMs,
+                        outMs: segment.trimEndTimeMs
+                    )
+                    
+                    do {
+                        try audioTrack.insertTimeRange(audioTrimRange, of: sourceAudioTrack, at: currentTime)
+                    } catch {
+                        // Continue without audio rather than failing completely
+                    }
                 }
                 
                 // Move to the next time position for the next segment
@@ -84,11 +137,20 @@ public class VideoConcatModule: Module {
                     "phase": "processing"
                 ])
             }
-            
+
+            guard currentTime.value > 0 else {
+                throw NSError(
+                    domain: "VideoConcat", code: 6,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "No valid segments to merge. All segments may have been skipped or have invalid trim points."
+                    ])
+            }
+
             // Apply the preferred transform from the first video to maintain orientation
             // This ensures the final video has the correct orientation
             if let firstSegment = segments.first,
-               let firstURL = URL(string: firstSegment.uri) {
+                let firstURL = URL(string: firstSegment.uri) {
                 let firstAsset = AVURLAsset(url: firstURL)
                 let firstVideoTracks = try await firstAsset.loadTracks(withMediaType: .video)
                 if let firstVideoTrack = firstVideoTracks.first {
@@ -96,27 +158,22 @@ public class VideoConcatModule: Module {
                     videoTrack.preferredTransform = firstTransform
                 }
             }
-            
-            // Create output URL for the merged video using draftId
-            let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(draftId).appendingPathExtension("mp4")
-            
-            // Remove existing file if it exists to avoid conflicts
+
+            let outputURL = FileManager.default.temporaryDirectory.appendingPathComponent(draftId)
+                .appendingPathExtension("mp4")
+
             if FileManager.default.fileExists(atPath: outputURL.path) {
                 try FileManager.default.removeItem(at: outputURL)
             }
-            
-            // Create export session with highest quality preset
+
             guard let exporter = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
                 throw NSError(domain: "VideoConcat", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to create export session"])
             }
-            
-            
-            // Configure export settings
+
             exporter.outputURL = outputURL
             exporter.outputFileType = .mp4
             exporter.shouldOptimizeForNetworkUse = false
-            
-            // Send finalizing progress
+
             self.sendEvent("onProgress", [
                 "progress": 0.9,
                 "currentSegment": segments.count,
@@ -124,7 +181,7 @@ public class VideoConcatModule: Module {
             ])
             
             // Export the composition to MP4 file
-            try await exporter.export()
+            await exporter.export()
 
             // Verify export was successful
             guard exporter.status == .completed else {
@@ -139,37 +196,49 @@ public class VideoConcatModule: Module {
     /// Calculates the time range for a segment based on in/out points
     /// - Parameters:
     ///   - fullRange: The full time range of the video track
-    ///   - inMs: Optional start time in milliseconds
-    ///   - outMs: Optional end time in milliseconds
+    ///   - inMs: Optional start time in milliseconds (Double for precision)
+    ///   - outMs: Optional end time in milliseconds (Double for precision)
     /// - Returns: The calculated time range for trimming
     private func calculateTimeRange(
         fullRange: CMTimeRange,
-        inMs: Int?,
-        outMs: Int?
+        inMs: Double?,
+        outMs: Double?
     ) -> CMTimeRange {
-        let trackTimescale = fullRange.start.timescale
         let fullDuration = fullRange.duration
         
         // Convert milliseconds to CMTime
         let startTime: CMTime
         if let inMs = inMs {
-            let startValue = Int64(Double(inMs) * Double(trackTimescale) / 1000.0)
-            startTime = CMTime(value: startValue, timescale: trackTimescale)
+            let startSeconds = inMs / 1000.0
+            let frameBufferSeconds = 0.033
+            let startSecondsWithBuffer = max(0.0, startSeconds - frameBufferSeconds)
+            startTime = CMTime(seconds: startSecondsWithBuffer, preferredTimescale: 60_000)
         } else {
             startTime = fullRange.start
         }
         
         let endTime: CMTime
         if let outMs = outMs {
-            let endValue = Int64(Double(outMs) * Double(trackTimescale) / 1000.0)
-            endTime = CMTime(value: endValue, timescale: trackTimescale)
+            let endSeconds = outMs / 1000.0
+            let frameBufferSeconds = 0.033
+            let endSecondsWithBuffer = endSeconds + frameBufferSeconds
+            endTime = CMTime(seconds: endSecondsWithBuffer, preferredTimescale: 60_000)
         } else {
             endTime = fullRange.start + fullDuration
         }
         
         // Clamp values to valid range
-        let clampedStart = max(startTime, fullRange.start)
-        let clampedEnd = min(endTime, fullRange.start + fullDuration)
+        let comparisonTimescale: Int32 = 60_000
+        let startTimeConverted = CMTimeConvertScale(startTime, timescale: comparisonTimescale, method: .roundHalfAwayFromZero)
+        let endTimeConverted = CMTimeConvertScale(endTime, timescale: comparisonTimescale, method: .roundHalfAwayFromZero)
+        let fullRangeStartConverted = CMTimeConvertScale(fullRange.start, timescale: comparisonTimescale, method: .roundHalfAwayFromZero)
+        let fullRangeEndConverted = CMTimeConvertScale(fullRange.start + fullDuration, timescale: comparisonTimescale, method: .roundHalfAwayFromZero)
+        
+        let clampedStartConverted = CMTimeCompare(startTimeConverted, fullRangeStartConverted) < 0 ? fullRangeStartConverted : startTimeConverted
+        let clampedEndConverted = CMTimeCompare(endTimeConverted, fullRangeEndConverted) > 0 ? fullRangeEndConverted : endTimeConverted
+        
+        let clampedStart = CMTimeConvertScale(clampedStartConverted, timescale: startTime.timescale, method: .roundHalfAwayFromZero)
+        let clampedEnd = CMTimeConvertScale(clampedEndConverted, timescale: endTime.timescale, method: .roundHalfAwayFromZero)
         
         // Ensure start is before end
         let finalStart = min(clampedStart, clampedEnd)

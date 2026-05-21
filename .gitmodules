@@ -1,8 +1,4 @@
-[submodule "video-consumer"]
-	path = video-consumer
-	url = https://github.com/morepriyam/pulse-video-consumer.git
-	branch = main
-[submodule "pulse-desktop"]
-	path = pulse-desktop
-	url = https://github.com/mieweb/pulse-desktop
+[submodule "pulsevault"]
+	path = pulsevault
+	url = https://github.com/mieweb/pulsevault
 	branch = main

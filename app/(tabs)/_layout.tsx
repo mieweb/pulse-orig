@@ -36,25 +36,13 @@ export default function TabLayout() {
         }),
       }}
     >
-      {/* Commented out - Home Tab */}
-      {/* <Tabs.Screen
-        name="index"
-        options={{
-          title: "Home",
-          tabBarButton: HapticTab,
-          tabBarIcon: ({ color, focused }) => (
-            <Entypo name="home" size={24} color={color} />
-          ),
-        }}
-      /> */}
-
-      {/* Placeholder tab to maintain center positioning */}
       <Tabs.Screen
         name="index"
         options={{
           title: "",
-          tabBarButton: () => null, // Hidden tab
+          tabBarButton: () => null, // Hidden tab — drafts list remains the default screen
           tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" }, // Don't reserve a slot in the bar
         }}
       />
 
@@ -70,13 +58,14 @@ export default function TabLayout() {
         }}
       /> */}
 
-      {/* Placeholder tab to maintain center positioning */}
+      {/* Hidden placeholder — route file exists but no tab slot */}
       <Tabs.Screen
         name="shorts"
         options={{
           title: "",
-          tabBarButton: () => null, // Hidden tab
+          tabBarButton: () => null,
           tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
 
@@ -125,37 +114,17 @@ export default function TabLayout() {
         }}
       /> */}
 
-      {/* Placeholder tab to maintain center positioning */}
+      {/* Hidden placeholder — route file exists but no tab slot */}
       <Tabs.Screen
         name="subscriptions"
         options={{
           title: "",
-          tabBarButton: () => null, // Hidden tab
+          tabBarButton: () => null,
           tabBarIcon: () => null,
+          tabBarItemStyle: { display: "none" },
         }}
       />
 
-      {/* Commented out - Profile Tab */}
-      {/* <Tabs.Screen
-        name="profile"
-        options={{
-          title: "Profile",
-          tabBarButton: HapticTab,
-          tabBarIcon: ({ color, focused }) => (
-            <Ionicons name="person-circle-outline" size={24} color={color} />
-          ),
-        }}
-      /> */}
-
-      {/* Placeholder tab to maintain center positioning */}
-      <Tabs.Screen
-        name="profile"
-        options={{
-          title: "",
-          tabBarButton: () => null, // Hidden tab
-          tabBarIcon: () => null,
-        }}
-      />
     </Tabs>
   );
 }

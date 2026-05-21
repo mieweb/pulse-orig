@@ -5,6 +5,7 @@ import RecordButton from "@/components/RecordButton";
 import RecordingProgressBar, {
   RecordingSegment,
 } from "@/components/RecordingProgressBar";
+import VideoConcatModule from "@/modules/video-concat";
 import RedoSegmentButton from "@/components/RedoSegmentButton";
 import { ThemedText } from "@/components/ThemedText";
 import { ThemedView } from "@/components/ThemedView";
@@ -13,6 +14,7 @@ import UndoSegmentButton from "@/components/UndoSegmentButton";
 import * as ImagePicker from "expo-image-picker";
 import * as VideoThumbnails from "expo-video-thumbnails";
 import { useDraftManager } from "@/hooks/useDraftManager";
+import { useAudioSession } from "@/hooks/useAudioSession";
 import { useVideoStabilization } from "@/hooks/useVideoStabilization";
 import { useCameraFacing } from "@/hooks/useCameraFacing";
 import {
@@ -25,6 +27,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import {
   Alert,
+  AppState,
   Platform,
   StyleSheet,
   TouchableOpacity,
@@ -33,14 +36,12 @@ import {
 import { useFocusEffect } from "@react-navigation/native";
 import { DraftStorage } from "@/utils/draftStorage";
 import { fileStore } from "@/utils/fileStore";
-import {
-  PanGestureHandler,
-  PinchGestureHandler,
-} from "react-native-gesture-handler";
+import { Gesture, GestureDetector } from "react-native-gesture-handler";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, {
   runOnJS,
-  useAnimatedGestureHandler,
   useSharedValue,
+  useDerivedValue,
 } from "react-native-reanimated";
 
 /**
@@ -54,16 +55,66 @@ import Animated, {
  * - Time selector for recording duration
  */
 export default function ShortsScreen() {
-  const { draftId, mode } = useLocalSearchParams<{
+  const insets = useSafeAreaInsets();
+  const { draftId, mode, server, token, videoid } = useLocalSearchParams<{
     draftId?: string;
     mode?: string;
+    server?: string;
+    token?: string;
+    videoid?: string;
   }>();
   const draftMode = (mode === "upload" ? "upload" : "camera") as
     | "camera"
     | "upload";
+
+  // Store per-draft config only when QR includes draftId (required for upload)
+  const serverNotSetupForUpload =
+    useLocalSearchParams<{ serverNotSetupForUpload?: string }>()
+      .serverNotSetupForUpload === "true";
+  React.useEffect(() => {
+    const storeConfig = async () => {
+      if (server && draftId) {
+        try {
+          const { storeUploadConfigForDraft } =
+            await import("@/utils/uploadConfig");
+          await storeUploadConfigForDraft(draftId, server, token ?? undefined);
+          console.log("✅ Stored upload config for draft", draftId);
+        } catch (error) {
+          console.error("❌ Failed to store upload config:", error);
+        }
+      }
+    };
+    storeConfig();
+  }, [draftId, server, token]);
+
+  React.useEffect(() => {
+    if (serverNotSetupForUpload) {
+      Alert.alert(
+        "Server not set up for upload",
+        "Server is not properly set up for upload.",
+        [{ text: "OK" }],
+      );
+    }
+  }, [serverNotSetupForUpload]);
   const cameraRef = React.useRef<CameraView>(null);
-  const [selectedDuration, setSelectedDuration] = React.useState(60);
-  const [currentRecordingDuration, setCurrentRecordingDuration] =
+
+  // Use a stable ref callback to avoid CameraView remounting on every render
+  // This prevents the camera from being recreated on each state update
+  const cameraRefCallback = React.useCallback((ref: CameraView | null) => {
+    cameraRef.current = ref;
+  }, []);
+
+  // Camera remount key - increment to force CameraView to remount
+  // This is needed on Android when returning from screens that use media players
+  const [cameraKey, setCameraKey] = React.useState(0);
+
+  // Track if we've navigated to another screen that uses video/media
+  // Set to true before navigating, checked on focus to decide if remount needed
+  const needsCameraRemountRef = React.useRef(false);
+
+  const [maxDurationLimitSeconds, setMaxDurationLimitSeconds] =
+    React.useState(60);
+  const [activeRecordingDurationSeconds, setActiveRecordingDurationSeconds] =
     React.useState(0);
 
   // Use the draft manager hook
@@ -71,21 +122,16 @@ export default function ShortsScreen() {
     recordingSegments,
     redoStack,
     currentDraftId,
-    hasStartedOver,
-    isContinuingLastDraft,
     showContinuingIndicator,
-    loadedDuration,
+    savedDurationLimitSeconds,
     currentDraftName,
-    handleStartOver,
-    handleStartNew,
-    handleSaveAsDraft,
     handleClose,
     handleUndoSegment,
     handleRedoSegment,
     updateSegmentsAfterRecording,
     updateDraftDuration,
     setRecordingSegments,
-  } = useDraftManager(draftId, selectedDuration, draftMode);
+  } = useDraftManager(draftId, maxDurationLimitSeconds, draftMode);
 
   // Camera control states
   const { cameraFacing, updateCameraFacing } = useCameraFacing();
@@ -112,80 +158,209 @@ export default function ShortsScreen() {
   const currentTouchY = useSharedValue(0);
   const isHoldRecording = useSharedValue(false);
   const recordingModeShared = useSharedValue("");
+  const dragToZoomActive = useSharedValue(false);
 
-  const totalUsedDuration = recordingSegments.reduce(
-    (total, segment) => total + segment.duration,
-    0
+  // Create derived value to suppress onAnimatedValueUpdate warnings
+  // This creates proper listeners for shared values that are updated from JS
+  // The derived value ensures listeners are registered before values are updated
+  // We reference all shared values here to create listeners
+  useDerivedValue(() => {
+    // Read all shared values to create listeners (intentional reads)
+    return (
+      (isHoldRecording.value ? 1 : 0) +
+      (recordingModeShared.value ? 1 : 0) +
+      currentZoom.value +
+      savedZoom.value +
+      currentTouchY.value +
+      initialTouchY.value +
+      (dragToZoomActive.value ? 1 : 0)
+    );
+  });
+
+  // Calculate effective duration: trimmed duration if trim points exist, otherwise original duration
+  const getEffectiveDuration = (segment: RecordingSegment): number => {
+    if (
+      segment.trimStartTimeMs !== undefined &&
+      segment.trimEndTimeMs !== undefined &&
+      segment.trimStartTimeMs >= 0 &&
+      segment.trimEndTimeMs > segment.trimStartTimeMs
+    ) {
+      // Calculate trimmed duration in seconds
+      return (segment.trimEndTimeMs - segment.trimStartTimeMs) / 1000;
+    }
+    // Return original recorded duration if no trim points
+    return segment.recordedDurationSeconds;
+  };
+
+  const totalRecordedDurationSeconds = recordingSegments.reduce(
+    (total, segment) => total + getEffectiveDuration(segment),
+    0,
   );
+
+  const { activateRecordingSession, deactivateRecordingSession } =
+    useAudioSession();
 
   const handleRecordingStart = (
     mode: "tap" | "hold",
-    remainingTime: number
+    remainingTime: number,
   ) => {
-    setCurrentRecordingDuration(0);
+    setActiveRecordingDurationSeconds(0);
     setIsRecording(true);
 
     // Update shared values for gesture handler
-    isHoldRecording.value = true;
+    // Only set isHoldRecording for hold mode
+    isHoldRecording.value = mode === "hold";
     recordingModeShared.value = mode;
   };
 
   const handleRecordingProgress = (
     currentDuration: number,
-    remainingTime: number
+    remainingTime: number,
   ) => {
-    setCurrentRecordingDuration(currentDuration);
+    setActiveRecordingDurationSeconds(currentDuration);
   };
 
   const handleRecordingComplete = async (
     videoUri: string | null,
     mode: "tap" | "hold",
-    duration: number
+    recordedDurationSeconds: number,
   ) => {
-    setCurrentRecordingDuration(0);
+    setActiveRecordingDurationSeconds(0);
     setIsRecording(false);
 
-    // Reset shared values
+    // Reset shared values and screen touch state
     isHoldRecording.value = false;
     recordingModeShared.value = "";
+    setScreenTouchActive(false); // Ensure screen touch is reset
 
-    if (videoUri && duration > 0) {
+    if (videoUri && recordedDurationSeconds > 0) {
+      let actualDuration = recordedDurationSeconds;
+
+      try {
+        const startTime = Date.now();
+        actualDuration = await Promise.race([
+          VideoConcatModule.getDuration(videoUri),
+          new Promise<number>((_, reject) =>
+            setTimeout(() => reject(new Error("Timeout")), 500),
+          ),
+        ]);
+        const elapsed = Date.now() - startTime;
+        console.log(
+          `[Shorts] Native duration: ${actualDuration.toFixed(2)}s (${elapsed}ms), timestamp: ${recordedDurationSeconds.toFixed(2)}s`,
+        );
+      } catch (error) {
+        console.warn(
+          `[Shorts] Native duration failed, using timestamp: ${recordedDurationSeconds.toFixed(2)}s`,
+          error,
+        );
+      }
+
       const newSegment: RecordingSegment = {
         id: Date.now().toString(),
-        duration: duration,
+        recordedDurationSeconds: actualDuration,
         uri: videoUri,
       };
 
-      await updateSegmentsAfterRecording(newSegment, selectedDuration);
+      await updateSegmentsAfterRecording(newSegment, maxDurationLimitSeconds);
     }
   };
 
   // Restore loaded duration when draft is loaded
   React.useEffect(() => {
-    if (loadedDuration !== null && loadedDuration !== selectedDuration) {
-      setSelectedDuration(loadedDuration);
+    if (
+      savedDurationLimitSeconds !== null &&
+      savedDurationLimitSeconds !== maxDurationLimitSeconds
+    ) {
+      setMaxDurationLimitSeconds(savedDurationLimitSeconds);
     }
-  }, [loadedDuration]);
+  }, [savedDurationLimitSeconds, maxDurationLimitSeconds]);
 
   // Sync previousCameraFacing ref when cameraFacing changes
   React.useEffect(() => {
     previousCameraFacingRef.current = cameraFacing;
   }, [cameraFacing]);
 
+  // Safety effect: ensure screen touch and hold state are reset when recording stops
+  React.useEffect(() => {
+    if (!isRecording) {
+      // Reset screen touch state when recording stops
+      setScreenTouchActive(false);
+      // Reset shared values
+      isHoldRecording.value = false;
+      recordingModeShared.value = "";
+    }
+    // isHoldRecording and recordingModeShared are Reanimated shared refs (stable), omit from deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isRecording]);
+
+  // Audio session lifecycle — kept separate from draft reload so transient state
+  // changes (currentDraftId, maxDurationLimitSeconds) don't thrash the AVAudioSession
+  // between segments. Reconfiguring mid-session was killing the mic on segments 2+.
+  //
+  // Also handles app foreground: when the OS or another app reclaims the audio
+  // session while pulse is suspended (incoming call, Siri, switching apps), we
+  // re-activate and remount the camera so the mic re-attaches to a fresh session.
   useFocusEffect(
     React.useCallback(() => {
+      activateRecordingSession();
+
+      let lastState: string = AppState.currentState;
+      const sub = AppState.addEventListener("change", (next) => {
+        if (
+          (lastState === "background" || lastState === "inactive") &&
+          next === "active"
+        ) {
+          activateRecordingSession();
+          setCameraKey((prev) => prev + 1);
+        }
+        lastState = next;
+      });
+
+      return () => {
+        sub.remove();
+        deactivateRecordingSession();
+      };
+    }, [activateRecordingSession, deactivateRecordingSession]),
+  );
+
+  useFocusEffect(
+    React.useCallback(() => {
+      // Reset all gesture and recording state when screen comes into focus
+      // This handles deeplink navigation, app backgrounding, and navigation transitions
+      setScreenTouchActive(false);
+      isHoldRecording.value = false;
+      recordingModeShared.value = "";
+      dragToZoomActive.value = false;
+
+      // Force camera remount when returning from a screen that used a video player.
+      // needsCameraRemountRef is set before navigating to such screens.
+      // On iOS this is required to re-attach the mic after AVAudioSession was
+      // flipped to playback mode by expo-video; on Android it avoids camera/video conflicts.
+      if (needsCameraRemountRef.current) {
+        setCameraKey((prev) => prev + 1);
+        needsCameraRemountRef.current = false;
+      }
+
       const reloadDraft = async () => {
         const draftToReload = draftId || currentDraftId;
         if (draftToReload) {
           try {
             const draft = await DraftStorage.getDraftById(
               draftToReload,
-              "camera"
+              "camera",
             );
-            if (draft && draft.segments) {
-              const segmentsWithAbsolutePaths =
-                fileStore.convertSegmentsToAbsolute(draft.segments);
-              setRecordingSegments(segmentsWithAbsolutePaths);
+            if (draft) {
+              if (draft.segments) {
+                const segmentsWithAbsolutePaths =
+                  fileStore.convertSegmentsToAbsolute(draft.segments);
+                setRecordingSegments(segmentsWithAbsolutePaths);
+              }
+              if (
+                draft.maxDurationLimitSeconds !== undefined &&
+                draft.maxDurationLimitSeconds !== maxDurationLimitSeconds
+              ) {
+                setMaxDurationLimitSeconds(draft.maxDurationLimitSeconds);
+              }
             }
           } catch (error) {
             console.error("Failed to reload draft on focus:", error);
@@ -193,30 +368,38 @@ export default function ShortsScreen() {
         }
       };
       reloadDraft();
-    }, [draftId, currentDraftId, setRecordingSegments])
+    }, [
+      draftId,
+      currentDraftId,
+      setRecordingSegments,
+      maxDurationLimitSeconds,
+      isHoldRecording,
+      recordingModeShared,
+      dragToZoomActive,
+    ]),
   );
 
-  const handleTimeSelect = (timeInSeconds: number) => {
-    // Check if current segments exceed the new duration limit
-    const currentTotalDuration = recordingSegments.reduce(
-      (total, seg) => total + seg.duration,
-      0
+  const handleTimeSelect = (newDurationLimitSeconds: number) => {
+    // Check if current segments exceed the new duration limit (using effective durations)
+    const currentRecordedDurationSeconds = recordingSegments.reduce(
+      (total, seg) => total + getEffectiveDuration(seg),
+      0,
     );
 
-    if (currentTotalDuration > timeInSeconds) {
+    if (currentRecordedDurationSeconds > newDurationLimitSeconds) {
       Alert.alert(
         "Duration Too Low",
         `Current segments (${Math.round(
-          currentTotalDuration
-        )}s) exceed ${timeInSeconds}s limit. Undo segments first.`,
-        [{ text: "OK", style: "default" }]
+          currentRecordedDurationSeconds,
+        )}s) exceed ${newDurationLimitSeconds}s limit. Undo segments first.`,
+        [{ text: "OK", style: "default" }],
       );
       return;
     }
 
-    setSelectedDuration(timeInSeconds);
+    setMaxDurationLimitSeconds(newDurationLimitSeconds);
     // Immediately update the draft with the new duration
-    updateDraftDuration(timeInSeconds);
+    updateDraftDuration(newDurationLimitSeconds);
   };
 
   const handleFlipCamera = () => {
@@ -248,9 +431,14 @@ export default function ShortsScreen() {
 
   const handlePreview = () => {
     if (currentDraftId && recordingSegments.length > 0) {
+      // Force camera remount on return. The preview's video player reconfigures
+      // AVAudioSession (iOS) / AudioFocus (Android) to playback mode, and the
+      // already-mounted camera won't re-attach to the mic when we flip the
+      // session back to record. Remounting reattaches audio input cleanly.
+      needsCameraRemountRef.current = true;
       router.push({
-        pathname: "/preview",
-        params: { draftId: currentDraftId },
+        pathname: "/preview-new",
+        params: { draftId: currentDraftId, ...(videoid && { videoid }) },
       });
     }
   };
@@ -264,19 +452,12 @@ export default function ShortsScreen() {
     }
   };
 
-  const handleSaveAsDraftWrapper = async (
-    segments: RecordingSegment[],
-    options?: { forceNew?: boolean }
-  ) => {
-    await handleSaveAsDraft(segments, selectedDuration, options);
-  };
-
   const handleUndoSegmentWrapper = async () => {
-    await handleUndoSegment(selectedDuration);
+    await handleUndoSegment(maxDurationLimitSeconds);
   };
 
   const handleRedoSegmentWrapper = async () => {
-    await handleRedoSegment(selectedDuration);
+    await handleRedoSegment(maxDurationLimitSeconds);
   };
 
   // Button touch coordination handlers
@@ -289,19 +470,30 @@ export default function ShortsScreen() {
   };
 
   // Screen-level touch handler for continuous hold recording with drag-to-zoom
-  const handleScreenPanGesture = useAnimatedGestureHandler({
-    onStart: (event) => {
+  const panGesture = Gesture.Pan()
+    .onBegin((event) => {
+      dragToZoomActive.value = false;
       runOnJS(setScreenTouchActive)(true);
       // Store initial touch position for zoom calculation
       initialTouchY.value = event.y;
       currentTouchY.value = event.y;
-    },
-    onActive: (event) => {
+    })
+    .onUpdate((event) => {
       currentTouchY.value = event.y;
 
       // Only apply zoom during hold recording
       if (isHoldRecording.value && recordingModeShared.value === "hold") {
         const deltaY = initialTouchY.value - event.y; // Negative = down, Positive = up
+        const movementDistance = Math.abs(event.translationY);
+        const DRAG_THRESHOLD = 10;
+
+        if (!dragToZoomActive.value && movementDistance < DRAG_THRESHOLD) {
+          return;
+        }
+
+        if (!dragToZoomActive.value) {
+          dragToZoomActive.value = true;
+        }
 
         // Convert pixel movement to zoom change with same sensitivity as pinch
         // Scale factor adjusted for touch movement (roughly 300px = full zoom range)
@@ -312,38 +504,31 @@ export default function ShortsScreen() {
 
         const newZoom = Math.min(
           0.5,
-          Math.max(0, savedZoom.value + zoomChange)
+          Math.max(0, savedZoom.value + zoomChange),
         );
         currentZoom.value = newZoom;
         runOnJS(setZoom)(newZoom);
       }
-    },
-    onEnd: () => {
+    })
+    .onFinalize(() => {
+      dragToZoomActive.value = false;
+      // Always reset screenTouchActive when gesture ends (whether recording or not)
       runOnJS(setScreenTouchActive)(false);
-      // Save final zoom value when gesture ends
+      // Save zoom state on finalize only if recording in hold mode
       if (isHoldRecording.value && recordingModeShared.value === "hold") {
         savedZoom.value = currentZoom.value;
       }
-    },
-    onCancel: () => {
-      runOnJS(setScreenTouchActive)(false);
-      // Save zoom state on cancel too
-      if (isHoldRecording.value && recordingModeShared.value === "hold") {
-        savedZoom.value = currentZoom.value;
-      }
-    },
-    onFail: () => {
-      runOnJS(setScreenTouchActive)(false);
-      // Save zoom state on fail too
-      if (isHoldRecording.value && recordingModeShared.value === "hold") {
-        savedZoom.value = currentZoom.value;
-      }
-    },
-  });
+    });
 
   const handleCloseWrapper = async () => {
     await handleClose();
-    router.push("/(tabs)");
+    // In upload mode we likely came from QR/deeplink; back() would land on root index (white screen).
+    // Go to home (tabs) so the user sees the app instead of a blank screen.
+    if (draftMode === "upload") {
+      router.replace("/(tabs)");
+    } else {
+      router.back();
+    }
   };
 
   const handleAddVideoFromLibrary = async () => {
@@ -361,40 +546,63 @@ export default function ShortsScreen() {
       if (!result.canceled && result.assets && result.assets.length > 0) {
         const asset = result.assets[0];
 
-        // Get the actual video duration in seconds
-        let actualDuration = 0;
+        // Get the actual video duration from native module
+        let videoFileDurationSeconds = 0;
         if (asset.duration) {
-          // Convert from milliseconds to seconds if needed
-          actualDuration =
+          videoFileDurationSeconds =
             asset.duration > 1000 ? asset.duration / 1000 : asset.duration;
         }
 
-        // Generate thumbnail
-        const thumbnailUri = await VideoThumbnails.getThumbnailAsync(
-          asset.uri,
-          {
-            time: 1000, // 1 second into the video
-            quality: 0.8,
-          }
-        ).catch(() => null);
+        try {
+          const startTime = Date.now();
+          const nativeDuration = await Promise.race([
+            VideoConcatModule.getDuration(asset.uri),
+            new Promise<number>((_, reject) =>
+              setTimeout(() => reject(new Error("Timeout")), 500),
+            ),
+          ]);
+          const elapsed = Date.now() - startTime;
+          videoFileDurationSeconds = nativeDuration;
+          const pickerDuration = asset.duration
+            ? asset.duration > 1000
+              ? asset.duration / 1000
+              : asset.duration
+            : 0;
+          console.log(
+            `[Shorts] Library video native duration: ${nativeDuration.toFixed(2)}s (${elapsed}ms), picker: ${pickerDuration.toFixed(2)}s`,
+          );
+        } catch (error) {
+          console.warn(
+            `[Shorts] Native duration failed for library video, using picker value: ${videoFileDurationSeconds.toFixed(2)}s`,
+            error,
+          );
+        }
 
-        // Check if adding this video would exceed the total duration limit
-        const currentTotalDuration = recordingSegments.reduce(
-          (total, seg) => total + seg.duration,
-          0
+        // Generate thumbnail (not currently used, but may be needed in future)
+        await VideoThumbnails.getThumbnailAsync(asset.uri, {
+          time: 1000, // 1 second into the video
+          quality: 0.8,
+        }).catch(() => null);
+
+        // Check if adding this video would exceed the total duration limit (using effective durations)
+        const currentRecordedDurationSeconds = recordingSegments.reduce(
+          (total, seg) => total + getEffectiveDuration(seg),
+          0,
         );
-        const newTotalDuration = currentTotalDuration + actualDuration;
+        const projectedTotalDurationSeconds =
+          currentRecordedDurationSeconds + videoFileDurationSeconds;
 
-        if (newTotalDuration > selectedDuration) {
-          const remainingTime = selectedDuration - currentTotalDuration;
+        if (projectedTotalDurationSeconds > maxDurationLimitSeconds) {
+          const remainingTime =
+            maxDurationLimitSeconds - currentRecordedDurationSeconds;
           Alert.alert(
             "Video Too Long",
             `Video (${Math.round(
-              actualDuration
-            )}s) exceeds ${selectedDuration}s limit. Remaining: ${Math.round(
-              remainingTime
+              videoFileDurationSeconds,
+            )}s) exceeds ${maxDurationLimitSeconds}s limit. Remaining: ${Math.round(
+              remainingTime,
             )}s`,
-            [{ text: "OK" }]
+            [{ text: "OK" }],
           );
           return;
         }
@@ -403,11 +611,11 @@ export default function ShortsScreen() {
         const segment: RecordingSegment = {
           id: Date.now().toString(),
           uri: asset.uri,
-          duration: actualDuration,
+          recordedDurationSeconds: videoFileDurationSeconds,
         };
 
         // Add the segment to the current recording
-        await updateSegmentsAfterRecording(segment, selectedDuration);
+        await updateSegmentsAfterRecording(segment, maxDurationLimitSeconds);
 
         console.log("Video added from library:", asset.uri);
       }
@@ -419,54 +627,51 @@ export default function ShortsScreen() {
     }
   };
 
+  // Pinch gesture handler for zoom
+  const pinchGesture = Gesture.Pinch()
+    .onBegin(() => {
+      currentZoom.value = savedZoom.value;
+    })
+    .onUpdate((event) => {
+      const scaleChange = event.scale - 1;
+
+      // Asymmetric sensitivity compensates for scale math limitations
+      const zoomChange =
+        scaleChange >= 0
+          ? scaleChange * 0.4 // Zoom in
+          : scaleChange * 0.7; // Zoom out (more sensitive)
+
+      const newZoom = Math.min(0.5, Math.max(0, savedZoom.value + zoomChange));
+      currentZoom.value = newZoom;
+      runOnJS(setZoom)(newZoom);
+    })
+    .onEnd(() => {
+      savedZoom.value = currentZoom.value;
+    });
+
+  // Combine pan and pinch gestures to work simultaneously
+  const composedGesture = Gesture.Simultaneous(panGesture, pinchGesture);
+
   return (
     <ThemedView style={styles.container}>
-      <PanGestureHandler onGestureEvent={handleScreenPanGesture}>
+      <GestureDetector gesture={composedGesture}>
         <Animated.View style={{ flex: 1 }}>
-          <PinchGestureHandler
-            onGestureEvent={useAnimatedGestureHandler({
-              onStart: () => {
-                currentZoom.value = savedZoom.value;
-              },
-              onActive: (event) => {
-                const scaleChange = event.scale - 1;
-
-                // Asymmetric sensitivity compensates for scale math limitations
-                const zoomChange =
-                  scaleChange >= 0
-                    ? scaleChange * 0.4 // Zoom in
-                    : scaleChange * 0.7; // Zoom out (more sensitive)
-
-                const newZoom = Math.min(
-                  0.5,
-                  Math.max(0, savedZoom.value + zoomChange)
-                );
-                currentZoom.value = newZoom;
-                runOnJS(setZoom)(newZoom);
-              },
-              onEnd: () => {
-                savedZoom.value = currentZoom.value;
-              },
-            })}
-          >
-            <Animated.View style={{ flex: 1 }}>
-              <CameraView
-                ref={cameraRef}
-                style={styles.camera}
-                mode="video"
-                facing={cameraFacing}
-                enableTorch={torchEnabled}
-                zoom={zoom}
-                {...(Platform.OS === "ios"
-                  ? {
-                      videoStabilizationMode: mapToNativeVideoStabilization(
-                        videoStabilizationMode
-                      ),
-                    }
-                  : {})}
-              />
-            </Animated.View>
-          </PinchGestureHandler>
+          <CameraView
+            key={`camera-${cameraKey}`}
+            ref={cameraRefCallback}
+            style={styles.camera}
+            mode="video"
+            facing={cameraFacing}
+            enableTorch={torchEnabled}
+            zoom={zoom}
+            {...(Platform.OS === "ios"
+              ? {
+                  videoStabilizationMode: mapToNativeVideoStabilization(
+                    videoStabilizationMode,
+                  ),
+                }
+              : {})}
+          />
 
           {!isRecording && (
             <CameraControls
@@ -481,20 +686,9 @@ export default function ShortsScreen() {
               videoStabilizationMode={videoStabilizationMode}
               onVideoStabilizationChange={handleVideoStabilizationChange}
               onReorderSegments={
-                recordingSegments.length > 1 ? handleReorderSegments : undefined
+                recordingSegments.length > 0 ? handleReorderSegments : undefined
               }
             />
-          )}
-
-          {/* Video Library Button */}
-          {!isRecording && (
-            <TouchableOpacity
-              style={styles.videoLibraryButton}
-              onPress={handleAddVideoFromLibrary}
-              activeOpacity={0.7}
-            >
-              <MaterialIcons name="add" size={26} color="black" />
-            </TouchableOpacity>
           )}
 
           {showContinuingIndicator && (
@@ -505,19 +699,10 @@ export default function ShortsScreen() {
             </View>
           )}
 
-          {!isRecording && (
-            <View style={styles.timeSelectorContainer}>
-              <TimeSelectorButton
-                onTimeSelect={handleTimeSelect}
-                selectedTime={selectedDuration}
-              />
-            </View>
-          )}
-
           <RecordingProgressBar
             segments={recordingSegments}
-            totalDuration={selectedDuration}
-            currentRecordingDuration={currentRecordingDuration}
+            maxDurationLimitSeconds={maxDurationLimitSeconds}
+            activeRecordingDurationSeconds={activeRecordingDurationSeconds}
           />
 
           <View style={styles.recordingTimeContainer}>
@@ -536,8 +721,8 @@ export default function ShortsScreen() {
             )}
             <ThemedText style={styles.recordingTimeText}>
               {(() => {
-                const totalSeconds = Math.floor(
-                  totalUsedDuration + currentRecordingDuration
+                const totalSeconds = Math.round(
+                  totalRecordedDurationSeconds + activeRecordingDurationSeconds,
                 );
                 const minutes = Math.floor(totalSeconds / 60);
                 const seconds = totalSeconds % 60;
@@ -546,31 +731,11 @@ export default function ShortsScreen() {
             </ThemedText>
           </View>
 
-          {!isRecording &&
-            (draftMode === "upload" ? (
-              <UploadCloseButton
-                segments={recordingSegments}
-                onStartOver={handleStartOver}
-                hasStartedOver={hasStartedOver}
-                onClose={handleCloseWrapper}
-              />
-            ) : (
-              <CloseButton
-                segments={recordingSegments}
-                onStartOver={handleStartOver}
-                onStartNew={handleStartNew}
-                onSaveAsDraft={handleSaveAsDraftWrapper}
-                hasStartedOver={hasStartedOver}
-                onClose={handleCloseWrapper}
-                isContinuingLastDraft={isContinuingLastDraft}
-              />
-            ))}
-
           <RecordButton
             cameraRef={cameraRef}
             maxDuration={180}
-            totalDuration={selectedDuration}
-            usedDuration={totalUsedDuration}
+            totalDuration={maxDurationLimitSeconds}
+            usedDuration={totalRecordedDurationSeconds}
             holdDelay={300}
             onRecordingStart={handleRecordingStart}
             onRecordingProgress={handleRecordingProgress}
@@ -578,26 +743,61 @@ export default function ShortsScreen() {
             onButtonTouchStart={handleButtonTouchStart}
             onButtonTouchEnd={handleButtonTouchEnd}
             screenTouchActive={screenTouchActive}
+            style={{ bottom: 60 + insets.bottom }}
           />
-
-          {recordingSegments.length > 0 && !isRecording && (
-            <UndoSegmentButton onUndoSegment={handleUndoSegmentWrapper} />
-          )}
-
-          {redoStack.length > 0 && !isRecording && (
-            <RedoSegmentButton onRedoSegment={handleRedoSegmentWrapper} />
-          )}
-
-          {recordingSegments.length > 0 && currentDraftId && !isRecording && (
-            <TouchableOpacity
-              style={styles.previewButton}
-              onPress={handlePreview}
-            >
-              <MaterialIcons name="done" size={26} color="black" />
-            </TouchableOpacity>
-          )}
         </Animated.View>
-      </PanGestureHandler>
+      </GestureDetector>
+
+      {/* UI controls outside gesture handler to prevent touch event conflicts */}
+      {!isRecording && (
+        <View style={styles.timeSelectorContainer}>
+          <TimeSelectorButton
+            onTimeSelect={handleTimeSelect}
+            selectedTime={maxDurationLimitSeconds}
+          />
+        </View>
+      )}
+
+      {/* Video Library Button */}
+      {!isRecording && (
+        <TouchableOpacity
+          style={[styles.videoLibraryButton, { bottom: 40 + insets.bottom }]}
+          onPress={handleAddVideoFromLibrary}
+          activeOpacity={0.7}
+        >
+          <MaterialIcons name="add" size={26} color="black" />
+        </TouchableOpacity>
+      )}
+
+      {!isRecording &&
+        (draftMode === "upload" ? (
+          <UploadCloseButton onClose={handleCloseWrapper} />
+        ) : (
+          <CloseButton onClose={handleCloseWrapper} />
+        ))}
+
+      {recordingSegments.length > 0 && !isRecording && (
+        <UndoSegmentButton
+          onUndoSegment={handleUndoSegmentWrapper}
+          style={{ bottom: 40 + insets.bottom }}
+        />
+      )}
+
+      {redoStack.length > 0 && !isRecording && (
+        <RedoSegmentButton
+          onRedoSegment={handleRedoSegmentWrapper}
+          style={{ bottom: 40 + insets.bottom }}
+        />
+      )}
+
+      {recordingSegments.length > 0 && currentDraftId && !isRecording && (
+        <TouchableOpacity
+          style={[styles.previewButton, { bottom: 40 + insets.bottom }]}
+          onPress={handlePreview}
+        >
+          <MaterialIcons name="done" size={26} color="black" />
+        </TouchableOpacity>
+      )}
     </ThemedView>
   );
 }
