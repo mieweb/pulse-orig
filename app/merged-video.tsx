@@ -12,6 +12,7 @@ import {
   Modal,
   Pressable,
   StyleSheet,
+  Switch,
   TouchableOpacity,
   View,
   Dimensions,
@@ -21,6 +22,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { router, useLocalSearchParams } from "expo-router";
 import { uploadVideo } from "@/utils/tusUpload";
 import { getUploadConfigForDraft } from "@/utils/uploadConfig";
+import { DraftStorage } from "@/utils/draftStorage";
 
 const { width: SCREEN_WIDTH, height: SCREEN_HEIGHT } = Dimensions.get("window");
 
@@ -43,6 +45,17 @@ export default function MergedVideoScreen() {
     size: number;
     url: string;
   } | null>(null);
+  const [deleteDraftOnDone, setDeleteDraftOnDone] = useState(true);
+
+  const handleDeleteDraftIfNeeded = useCallback(async () => {
+    if (deleteDraftOnDone && draftId) {
+      try {
+        await DraftStorage.deleteDraft(draftId);
+      } catch (e) {
+        console.warn("[MergedVideo] Failed to delete draft after upload:", e);
+      }
+    }
+  }, [deleteDraftOnDone, draftId]);
 
   const player = useVideoPlayer(videoUri, (player) => {
     player.loop = false;
@@ -395,15 +408,19 @@ export default function MergedVideoScreen() {
         visible={successModal !== null}
         transparent
         animationType="fade"
-        onRequestClose={() => {
+        onRequestClose={async () => {
+          await handleDeleteDraftIfNeeded();
           setSuccessModal(null);
+          setDeleteDraftOnDone(true);
           router.dismissAll();
         }}
       >
         <Pressable
           style={styles.modalBackdrop}
-          onPress={() => {
+          onPress={async () => {
+            await handleDeleteDraftIfNeeded();
             setSuccessModal(null);
+            setDeleteDraftOnDone(true);
             router.dismissAll();
           }}
         >
@@ -421,10 +438,26 @@ export default function MergedVideoScreen() {
               {successModal ? `${(successModal.size / 1024 / 1024).toFixed(2)} MB` : ""}
             </ThemedText>
 
+            <View style={styles.deleteDraftRow}>
+              <Switch
+                value={deleteDraftOnDone}
+                onValueChange={setDeleteDraftOnDone}
+                trackColor={{ false: "#444", true: "#0A84FF" }}
+                thumbColor="#ffffff"
+              />
+              <ThemedText style={styles.deleteDraftLabel}>Delete draft after upload</ThemedText>
+            </View>
+
             <View style={styles.modalButtons}>
               <TouchableOpacity
                 style={[styles.modalButton, styles.modalButtonPrimary]}
-                onPress={() => successModal && Linking.openURL(successModal.url)}
+                onPress={async () => {
+                  if (successModal) {
+                    await handleDeleteDraftIfNeeded();
+                    setDeleteDraftOnDone(true);
+                    Linking.openURL(successModal.url);
+                  }
+                }}
                 activeOpacity={0.8}
               >
                 <MaterialIcons name="open-in-browser" size={18} color="#ffffff" />
@@ -433,8 +466,10 @@ export default function MergedVideoScreen() {
 
               <TouchableOpacity
                 style={[styles.modalButton, styles.modalButtonSecondary]}
-                onPress={() => {
+                onPress={async () => {
+                  await handleDeleteDraftIfNeeded();
                   setSuccessModal(null);
+                  setDeleteDraftOnDone(true);
                   router.dismissAll();
                 }}
                 activeOpacity={0.8}
@@ -746,10 +781,22 @@ const styles = StyleSheet.create({
     textAlign: "center",
     marginBottom: 4,
   },
+  deleteDraftRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+    marginTop: 16,
+    width: "100%",
+  },
+  deleteDraftLabel: {
+    fontSize: 14,
+    color: "#ebebf5",
+    flex: 1,
+  },
   modalButtons: {
     flexDirection: "column",
     gap: 12,
-    marginTop: 20,
+    marginTop: 16,
     width: "100%",
   },
   modalButton: {
