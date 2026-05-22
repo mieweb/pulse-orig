@@ -19,7 +19,7 @@ env:
   # Android package name (must match android/app/build.gradle applicationId)
   PACKAGE_NAME: com.mieweb.pulse
   # Path where Gradle outputs the release AAB after bundleRelease
-  AAB_PATH: android/app/build/outputs/bundle/release/app-release.aab
+  AAB_PATH: android/app/build/outputs/bundle/release/release.aab
   # Java version required by the React Native / Expo Gradle plugin
   JAVA_VERSION: "17"
   NODE_VERSION: "20"
