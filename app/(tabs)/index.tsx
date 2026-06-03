@@ -1,6 +1,8 @@
 import { Draft, DraftStorage } from "@/utils/draftStorage";
 import { fileStore } from "@/utils/fileStore";
 import { DraftTransfer } from "@/utils/draftTransfer";
+import { uploadVideo } from "@/utils/tusUpload";
+import { storeUploadConfigForDraft } from "@/utils/uploadConfig";
 import { DRAFT_NAME_LENGTH } from "@/constants/camera";
 import { Colors } from "@/constants/Colors";
 import { useColorScheme } from "@/hooks/useColorScheme";
@@ -13,6 +15,9 @@ import {
   ActivityIndicator,
   FlatList,
   Image,
+  Modal,
+  Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   TextInput,
@@ -37,6 +42,10 @@ export default function HomeScreen() {
   const [importing, setImporting] = useState(false);
   const [selectedDraftIds, setSelectedDraftIds] = useState<Set<string>>(new Set());
   const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [isReportModalVisible, setIsReportModalVisible] = useState(false);
+  const [includeFiles, setIncludeFiles] = useState(true);
+  const [selectedReportDraftId, setSelectedReportDraftId] = useState<string | null>(null);
+  const [sendingReport, setSendingReport] = useState(false);
 
   const loadDrafts = useCallback(async () => {
     try {
@@ -93,6 +102,15 @@ export default function HomeScreen() {
         header: {
           padding: 20,
         },
+        headerTopRow: {
+          flexDirection: "row",
+          alignItems: "flex-start",
+          justifyContent: "space-between",
+          gap: 12,
+        },
+        headerCopy: {
+          flex: 1,
+        },
         headerTitle: {
           fontSize: 24,
           fontWeight: "bold",
@@ -102,6 +120,16 @@ export default function HomeScreen() {
         headerSubtitle: {
           fontSize: 16,
           color: colors.secondaryText,
+        },
+        reportButton: {
+          width: 40,
+          height: 40,
+          borderRadius: 20,
+          alignItems: "center",
+          justifyContent: "center",
+          backgroundColor: colors.surface,
+          borderWidth: 1,
+          borderColor: colors.border,
         },
         selectAllButton: {
           paddingVertical: 4,
@@ -245,9 +273,174 @@ export default function HomeScreen() {
           textAlign: "center",
           marginTop: 100,
         },
+        modalOverlay: {
+          flex: 1,
+          backgroundColor: "rgba(0, 0, 0, 0.5)",
+          justifyContent: "center",
+          paddingHorizontal: 20,
+        },
+        modalCard: {
+          backgroundColor: colors.background,
+          borderRadius: 12,
+          borderWidth: 1,
+          borderColor: colors.border,
+          padding: 16,
+        },
+        modalTitle: {
+          color: colors.text,
+          fontSize: 20,
+          fontWeight: "700",
+          marginBottom: 4,
+        },
+        modalSubtitle: {
+          color: colors.secondaryText,
+          fontSize: 13,
+          marginBottom: 12,
+        },
+        reportCheckboxRow: {
+          flexDirection: "row",
+          alignItems: "center",
+          gap: 8,
+          paddingVertical: 6,
+          marginBottom: 8,
+        },
+        reportCheckboxText: {
+          color: colors.text,
+          fontSize: 15,
+          fontWeight: "600",
+        },
+        modalSectionLabel: {
+          color: colors.secondaryText,
+          fontSize: 12,
+          fontWeight: "700",
+          textTransform: "uppercase",
+          marginBottom: 8,
+        },
+        reportDraftList: {
+          maxHeight: 220,
+          borderWidth: 1,
+          borderColor: colors.border,
+          borderRadius: 10,
+          marginBottom: 14,
+        },
+        reportDraftItem: {
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "space-between",
+          paddingHorizontal: 12,
+          paddingVertical: 10,
+          borderBottomWidth: 1,
+          borderBottomColor: colors.border,
+        },
+        reportDraftItemSelected: {
+          backgroundColor:
+            colorScheme === "dark"
+              ? "rgba(10, 132, 255, 0.2)"
+              : "rgba(10, 132, 255, 0.1)",
+        },
+        reportDraftMeta: {
+          flex: 1,
+          paddingRight: 8,
+        },
+        reportDraftName: {
+          color: colors.text,
+          fontSize: 14,
+          fontWeight: "600",
+          marginBottom: 2,
+        },
+        reportDraftInfo: {
+          color: colors.secondaryText,
+          fontSize: 12,
+        },
+        reportDraftDate: {
+          fontSize: 13,
+          color: colors.secondaryText,
+          lineHeight: 16,
+          marginTop: 4,
+        },
+        modalButtonRow: {
+          flexDirection: "row",
+          gap: 10,
+        },
+        modalButton: {
+          flex: 1,
+          flexDirection: "row",
+          alignItems: "center",
+          justifyContent: "center",
+          borderRadius: 8,
+          borderWidth: 1,
+          borderColor: colors.border,
+          paddingVertical: 12,
+          backgroundColor: colors.surface,
+        },
+        modalButtonPrimary: {
+          borderColor: colors.selection,
+          backgroundColor: colors.selection,
+        },
+        modalButtonText: {
+          color: colors.text,
+          fontSize: 14,
+          fontWeight: "700",
+        },
+        modalButtonPrimaryText: {
+          color: "#ffffff",
+        },
       }),
     [colors, colorScheme, insets.bottom]
   );
+
+  const openReportModal = () => {
+    if (drafts.length === 0) {
+      Alert.alert("No drafts available", "Create a draft before sending a report package.");
+      return;
+    }
+    setIncludeFiles(true);
+    setSelectedReportDraftId((prev) => {
+      if (prev && drafts.some((draft) => draft.id === prev)) {
+        return prev;
+      }
+      return drafts[0].id;
+    });
+    setIsReportModalVisible(true);
+  };
+
+  const handleSendReport = async () => {
+    if (!selectedReportDraftId) {
+      Alert.alert("Select draft", "Choose one draft to include in the report package.");
+      return;
+    }
+    if (!includeFiles) {
+      Alert.alert("Include files", "This test flow requires Include files to stay enabled.");
+      return;
+    }
+
+    try {
+      setSendingReport(true);
+      await storeUploadConfigForDraft(selectedReportDraftId, "http://localhost:3000");
+
+      const pulsePackageUri = await DraftTransfer.exportSelectedDrafts([selectedReportDraftId]);
+      const packageName = pulsePackageUri.split("/").pop() || `pulse-report-${Date.now()}.pulse`;
+      const filename = packageName.endsWith(".pulse") ? packageName : `${packageName}.pulse`;
+
+      await uploadVideo(
+        pulsePackageUri,
+        filename,
+        undefined,
+        selectedReportDraftId,
+        undefined,
+        "project"
+      );
+
+      setIsReportModalVisible(false);
+      Alert.alert("Report sent", "Report package uploaded to localhost:3000 successfully.");
+    } catch (error) {
+      console.error("[ReportUpload] Failed to send report:", error);
+      const message = error instanceof Error ? error.message : "Failed to send report package.";
+      Alert.alert("Send failed", message);
+    } finally {
+      setSendingReport(false);
+    }
+  };
 
   const handleDraftPress = (draft: Draft) => {
     if (isSelectionMode) {
@@ -591,10 +784,22 @@ export default function HomeScreen() {
   return (
     <View style={[styles.container, { paddingTop: insets.top }]}>
       <View style={styles.header}>
-        <Text style={styles.headerTitle}>Welcome to Pulse</Text>
-        <Text style={styles.headerSubtitle}>
-          Tap a draft to continue recording, or use + to start a new one
-        </Text>
+        <View style={styles.headerTopRow}>
+          <View style={styles.headerCopy}>
+            <Text style={styles.headerTitle}>Welcome to Pulse</Text>
+            <Text style={styles.headerSubtitle}>
+              Tap a draft to continue recording, or use + to start a new one
+            </Text>
+          </View>
+          <TouchableOpacity
+            style={styles.reportButton}
+            onPress={openReportModal}
+            accessibilityRole="button"
+            accessibilityLabel="Report issue"
+          >
+            <MaterialIcons name="report-problem" size={22} color={colors.text} />
+          </TouchableOpacity>
+        </View>
 
         <View style={styles.controlsContainer}>
           <TouchableOpacity
@@ -694,6 +899,103 @@ export default function HomeScreen() {
           contentContainerStyle={styles.listContent}
         />
       )}
+
+      <Modal
+        visible={isReportModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => {
+          if (!sendingReport) {
+            setIsReportModalVisible(false);
+          }
+        }}
+      >
+        <Pressable
+          style={styles.modalOverlay}
+          onPress={() => {
+            if (!sendingReport) {
+              setIsReportModalVisible(false);
+            }
+          }}
+        >
+          <Pressable style={styles.modalCard} onPress={() => {}}>
+            <Text style={styles.modalTitle}>Report issue</Text>
+            <Text style={styles.modalSubtitle}>
+              Test upload to localhost using a .pulse package.
+            </Text>
+
+            <TouchableOpacity
+              style={styles.reportCheckboxRow}
+              onPress={() => setIncludeFiles((prev) => !prev)}
+              disabled={sendingReport}
+            >
+              <MaterialIcons
+                name={includeFiles ? "check-box" : "check-box-outline-blank"}
+                size={22}
+                color={includeFiles ? colors.selection : colors.secondaryText}
+              />
+              <Text style={styles.reportCheckboxText}>Include files</Text>
+            </TouchableOpacity>
+
+            <Text style={styles.modalSectionLabel}>Select Draft</Text>
+            <ScrollView style={styles.reportDraftList}>
+              {drafts.map((draft, index) => {
+                const isSelected = draft.id === selectedReportDraftId;
+                return (
+                  <TouchableOpacity
+                    key={draft.id}
+                    style={[
+                      styles.reportDraftItem,
+                      isSelected && styles.reportDraftItemSelected,
+                      index === drafts.length - 1 ? { borderBottomWidth: 0 } : null,
+                    ]}
+                    onPress={() => setSelectedReportDraftId(draft.id)}
+                    disabled={sendingReport}
+                  >
+                    <View style={styles.reportDraftMeta}>
+                      <Text style={styles.reportDraftName} numberOfLines={1}>
+                        {draft.name || `Draft ${draft.id.slice(0, 8)}`}
+                      </Text>
+                      <Text style={styles.reportDraftDate}>
+                        Created: {formatDate(draft.createdAt)}
+                      </Text>
+                      <Text style={styles.reportDraftInfo} numberOfLines={1}>
+                        {draft.segments.length} segment{draft.segments.length !== 1 ? "s" : ""}
+                      </Text>
+                    </View>
+                    <MaterialIcons
+                      name={isSelected ? "radio-button-checked" : "radio-button-unchecked"}
+                      size={22}
+                      color={isSelected ? colors.selection : colors.secondaryText}
+                    />
+                  </TouchableOpacity>
+                );
+              })}
+            </ScrollView>
+
+            <View style={styles.modalButtonRow}>
+              <TouchableOpacity
+                style={styles.modalButton}
+                onPress={() => setIsReportModalVisible(false)}
+                disabled={sendingReport}
+              >
+                <Text style={styles.modalButtonText}>Cancel</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.modalButton, styles.modalButtonPrimary]}
+                onPress={handleSendReport}
+                disabled={sendingReport}
+              >
+                {sendingReport ? (
+                  <ActivityIndicator size="small" color="#ffffff" />
+                ) : (
+                  <Text style={[styles.modalButtonText, styles.modalButtonPrimaryText]}>Send</Text>
+                )}
+              </TouchableOpacity>
+            </View>
+          </Pressable>
+        </Pressable>
+      </Modal>
     </View>
   );
 }

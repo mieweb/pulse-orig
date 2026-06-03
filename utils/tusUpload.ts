@@ -1,6 +1,8 @@
 import * as FileSystem from "expo-file-system";
 import { getUploadConfigForDraft } from "./uploadConfig";
 
+const TUS_UPLOAD_BASE_PATH = "/pulsevault/upload";
+
 export interface UploadProgress {
   bytesUploaded: number;
   bytesTotal: number;
@@ -23,6 +25,7 @@ export async function uploadVideo(
   onProgress?: (progress: UploadProgress) => void,
   draftId?: string,
   preAssignedVideoid?: string,
+  kind: string = "video",
 ): Promise<UploadResult> {
   console.log(`[TUS Upload] Starting upload process for: ${filename}`);
   console.log(`[TUS Upload] Video URI: ${videoUri}`);
@@ -53,13 +56,12 @@ export async function uploadVideo(
     
     // Try to get local IP from Expo constants (if available)
     try {
-      const Constants = require("expo-constants");
-      const debuggerHost = Constants.expoConfig?.hostUri?.split(":")[0];
+      const Constants = await import("expo-constants");
+      const debuggerHost = Constants.default?.expoConfig?.hostUri?.split(":")[0];
       if (debuggerHost && !debuggerHost.includes("localhost") && !debuggerHost.includes("127.0.0.1")) {
-        const port = server.split(":")[2] || "3000";
         server = server.replace(/localhost|127\.0\.0\.1/, debuggerHost);
       }
-    } catch (e) {
+    } catch {
       // Constants not available, will show error below
     }
   }
@@ -110,14 +112,14 @@ export async function uploadVideo(
 
   // Step 3: Create upload session (standard TUS with Upload-Metadata)
   console.log(`[TUS Upload] Step 3b: Creating TUS upload session...`);
-  console.log(`[TUS Upload] POST ${normalizedServer}/upload`);
-  console.log(`[TUS Upload] Headers: Upload-Length=${fileSize}, Tus-Resumable=1.0.0, Upload-Metadata=videoid+filename`);
+  console.log(`[TUS Upload] POST ${normalizedServer}${TUS_UPLOAD_BASE_PATH}`);
+  console.log(`[TUS Upload] Headers: Upload-Length=${fileSize}, Tus-Resumable=1.0.0, Upload-Metadata=videoid+filename+kind`);
 
   const createUploadStartTime = Date.now();
   let createUploadResponse: Response;
   try {
     createUploadResponse = await fetch(
-      `${normalizedServer}/upload`,
+      `${normalizedServer}${TUS_UPLOAD_BASE_PATH}`,
       {
         method: "POST",
         headers: {
@@ -127,6 +129,7 @@ export async function uploadVideo(
           "Upload-Metadata": [
             `videoid ${btoa(videoid)}`,
             `filename ${btoa(filename)}`,
+            `kind ${btoa(kind)}`,
           ].join(","),
         },
       }
@@ -201,7 +204,7 @@ export async function uploadVideo(
     }
   } else {
     // Relative URL - prepend server
-    uploadUrl = `${normalizedServer}${location.startsWith("/") ? location : `/upload/${uploadId}`}`;
+    uploadUrl = `${normalizedServer}${location.startsWith("/") ? location : `${TUS_UPLOAD_BASE_PATH}/${uploadId}`}`;
   }
   console.log(`[TUS Upload] Final upload URL: ${uploadUrl}`);
 
