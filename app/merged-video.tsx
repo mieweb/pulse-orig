@@ -180,7 +180,7 @@ export default function MergedVideoScreen() {
     if (!config) {
       Alert.alert(
         "Server not set up for upload",
-        "This recording wasn't opened from an upload QR. Open via an upload deeplink to enable upload.",
+        "No upload destination is available for this draft. Configure a default upload server or scan an upload QR code.",
         [{ text: "OK" }]
       );
       return;
@@ -313,7 +313,7 @@ export default function MergedVideoScreen() {
             </ThemedText>
             <ThemedText style={styles.uploadInfoText}>
               {draftId
-                ? "This recording is saved as a draft. To upload it later, scan an upload QR code and choose this draft from the list — that links it to a server, and the Upload button will appear here."
+                ? "No upload destination is configured. Set a default upload server or scan an upload QR code to link this draft."
                 : "Save as draft first to upload."}
             </ThemedText>
           </View>

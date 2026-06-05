@@ -1,10 +1,21 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const UPLOAD_CONFIG_PREFIX = "upload_config_";
+const DEFAULT_UPLOAD_SERVER_FALLBACK = "https://pulse-backend.os.mieweb.org/";
+
+// Single source of truth for fallback destination when no per-draft QR config exists.
+export const DEFAULT_UPLOAD_SERVER =
+  process.env.EXPO_PUBLIC_DEFAULT_UPLOAD_SERVER?.trim() ||
+  DEFAULT_UPLOAD_SERVER_FALLBACK;
 
 export interface UploadConfig {
   server: string;
   token?: string;
+}
+
+function getDefaultUploadConfig(): UploadConfig | null {
+  if (!DEFAULT_UPLOAD_SERVER) return null;
+  return { server: DEFAULT_UPLOAD_SERVER };
 }
 
 /**
@@ -39,17 +50,17 @@ export async function getUploadConfigForDraft(
   try {
     const key = UPLOAD_CONFIG_PREFIX + draftId;
     const raw = await AsyncStorage.getItem(key);
-    if (!raw) return null;
+    if (!raw) return getDefaultUploadConfig();
     const parsed = JSON.parse(raw) as { server?: string; token?: string };
     if (parsed?.server) {
       return parsed.token
         ? { server: parsed.server, token: parsed.token }
         : { server: parsed.server };
     }
-    return null;
+    return getDefaultUploadConfig();
   } catch (error) {
     console.error("[UploadConfig] Error retrieving upload config for draft:", error);
-    return null;
+    return getDefaultUploadConfig();
   }
 }
 
@@ -60,6 +71,7 @@ export async function getUploadConfigsForDraftIds(
   draftIds: string[]
 ): Promise<Map<string, UploadConfig>> {
   const map = new Map<string, UploadConfig>();
+  const fallback = getDefaultUploadConfig();
   if (draftIds.length === 0) return map;
   try {
     const keys = draftIds.map((id) => UPLOAD_CONFIG_PREFIX + id);
@@ -76,10 +88,16 @@ export async function getUploadConfigsForDraftIds(
                 ? { server: parsed.server, token: parsed.token }
                 : { server: parsed.server }
             );
+          } else if (fallback) {
+            map.set(draftIds[i], fallback);
           }
         } catch {
-          // skip invalid entry
+          if (fallback) {
+            map.set(draftIds[i], fallback);
+          }
         }
+      } else if (fallback) {
+        map.set(draftIds[i], fallback);
       }
     }
   } catch (error) {
